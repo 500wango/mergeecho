@@ -1,0 +1,460 @@
+// MergeEcho Prisma Schema
+// Based on MergeEcho_DevPlan.md Section 0.4
+
+generator client {
+  provider = "prisma-client"
+  output   = "../app/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================
+// Enums
+// ============================================
+
+enum WorkspacePlan {
+  FREE
+  STARTER
+  PRO
+  TEAM
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum ChangeCandidateStatus {
+  DRAFT
+  HIDDEN
+  REJECTED
+  PUBLISHED
+}
+
+enum ChangelogPostStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum AIJobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum AIJobType {
+  GENERATE_CANDIDATES
+  GENERATE_COPY
+  QUALITY_GATE
+}
+
+enum UserImpactScore {
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum AIConfidence {
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum CandidateFeedbackStatus {
+  NONE
+  INACCURATE
+}
+
+enum SourceEventType {
+  WEBHOOK
+  SCAN
+}
+
+enum SourceEventStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  IGNORED
+}
+
+enum EvidenceType {
+  PR
+  COMMIT
+  ISSUE
+  DIFF_SUMMARY
+  RELEASE_TAG
+}
+
+// ============================================
+// Models
+// ============================================
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime? @map("email_verified")
+  image         String?   @map("image") // used as avatar by default
+
+  // Custom MergeEcho fields
+  avatarUrl     String?   @map("avatar_url")
+  githubId      String?   @unique @map("github_id")
+
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  // Auth.js adapter relations
+  accounts    Account[]
+  sessions    Session[]
+
+  // MergeEcho relations
+  ownedWorkspaces     Workspace[]       @relation("WorkspaceOwner")
+  workspaceMembers    WorkspaceMember[]
+  changelogPosts      ChangelogPost[]
+  actionLogs          UserActionLog[]
+  editedCandidates    ChangeCandidate[] @relation("EditedByUser")
+
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String  @map("user_id")
+  type              String
+  provider          String
+  providerAccountId String  @map("provider_account_id")
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique @map("session_token")
+  userId       String   @map("user_id")
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+model Workspace {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  ownerId   String   @map("owner_id")
+  plan      WorkspacePlan @default(FREE)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  owner     User      @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members   WorkspaceMember[]
+  projects  Project[]
+  subscription Subscription?
+
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  id           String     @id @default(cuid())
+  workspaceId  String     @map("workspace_id")
+  userId       String     @map("user_id")
+  role         MemberRole
+
+  workspace    Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt    DateTime   @default(now()) @map("created_at")
+
+  @@unique([workspaceId, userId])
+  @@map("workspace_members")
+}
+
+model Project {
+  id                String   @id @default(cuid())
+  workspaceId       String   @map("workspace_id")
+  name              String
+  slug              String   @unique
+  description       String?
+
+  defaultAudience   String?  @map("default_audience")
+  defaultTone       String?  @map("default_tone")
+
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  workspace         Workspace             @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  integrations      RepositoryIntegration[]
+  sourceEvents      SourceEvent[]
+  changeCandidates  ChangeCandidate[]
+  changelogPosts    ChangelogPost[]
+  aiJobs            AIJob[]
+  actionLogs        UserActionLog[]
+
+  @@map("projects")
+}
+
+model RepositoryIntegration {
+  id                    String   @id @default(cuid())
+  projectId             String   @map("project_id")
+
+  githubInstallationId  String?  @map("github_installation_id")
+  githubRepoId          String?  @map("github_repo_id")
+  repoFullName          String   @map("repo_full_name")
+
+  watchedBranches       String[] @map("watched_branches") // e.g. ["main", "master"]
+  labelFilters          String[] @map("label_filters")
+  ignoreRules           Json?    @map("ignore_rules")     // JSON object for rules
+
+  isActive              Boolean  @default(true) @map("is_active")
+
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  project               Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, repoFullName])
+  @@map("repository_integrations")
+}
+
+model SourceEvent {
+  id                    String            @id @default(cuid())
+  projectId             String            @map("project_id")
+  eventType             SourceEventType   @map("event_type")
+  githubEventId         String?           @unique @map("github_event_id")
+
+  repoFullName          String?           @map("repo_full_name")
+  githubInstallationId  String?           @map("github_installation_id")
+  pullNumber            Int?              @map("pull_number")
+
+  payload               Json
+
+  processingStatus      SourceEventStatus @default(PENDING) @map("processing_status")
+  processingAttempts    Int               @default(0) @map("processing_attempts")
+  processingStartedAt   DateTime?         @map("processing_started_at")
+  lastError             String?           @map("last_error")
+  processedAt           DateTime?         @map("processed_at")
+  createdAt             DateTime          @default(now()) @map("created_at")
+
+  project        Project           @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  evidences      SourceEvidence[]
+  changeCandidates ChangeCandidate[]
+
+  @@index([projectId, processingStatus, createdAt])
+  @@map("source_events")
+}
+
+model SourceEvidence {
+  id             String       @id @default(cuid())
+  sourceEventId  String       @map("source_event_id")
+  evidenceType   EvidenceType @map("evidence_type")
+
+  githubUrl      String?      @map("github_url")
+  title          String?
+  bodySnippet    String?      @map("body_snippet")
+  metadata       Json?        // flexible extra data
+
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  sourceEvent    SourceEvent  @relation(fields: [sourceEventId], references: [id], onDelete: Cascade)
+
+  @@map("source_evidences")
+}
+
+model ChangeCandidate {
+  id                 String              @id @default(cuid())
+  projectId          String              @map("project_id")
+  sourceEventId      String?             @map("source_event_id")
+
+  title              String
+  summary            String
+  category           String              // feature | improvement | fix | breaking_change | internal | docs
+  audience           String              // customer | developer | internal | support
+
+  userImpactScore    UserImpactScore     @map("user_impact_score")
+  aiConfidence       AIConfidence        @map("ai_confidence")
+  confidenceReasons  Json?               @map("confidence_reasons")
+  sourceEvidenceIds  Json?               @map("source_evidence_ids") // array of ids
+  risks              Json?               // array of risk strings
+
+  requiresHumanReview Boolean            @default(false) @map("requires_human_review")
+  status             ChangeCandidateStatus @default(DRAFT)
+  feedbackStatus     CandidateFeedbackStatus @default(NONE) @map("feedback_status")
+  feedbackNote       String?             @map("feedback_note")
+
+  createdByAiJobId   String?             @map("created_by_ai_job_id")
+  editedByUserId     String?             @map("edited_by_user_id")
+
+  createdAt          DateTime            @default(now()) @map("created_at")
+  updatedAt          DateTime            @updatedAt @map("updated_at")
+
+  project            Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  sourceEvent        SourceEvent?        @relation(fields: [sourceEventId], references: [id])
+  editedByUser       User?               @relation("EditedByUser", fields: [editedByUserId], references: [id])
+
+  @@map("change_candidates")
+}
+
+model GitHubInstallationAttempt {
+  id        String   @id @default(cuid())
+  stateHash String   @unique @map("state_hash")
+  projectId String   @map("project_id")
+  userId    String   @map("user_id")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([projectId, userId])
+  @@map("github_installation_attempts")
+}
+
+model ChangelogPost {
+  id                  String               @id @default(cuid())
+  projectId           String               @map("project_id")
+
+  title               String
+  slug                String
+  bodyMarkdown        String               @map("body_markdown")
+
+  publishedAt         DateTime?            @map("published_at")
+  authorId            String               @map("author_id")
+
+  sourceCandidateIds  Json?                @map("source_candidate_ids") // array
+
+  version             String?
+  status              ChangelogPostStatus  @default(DRAFT)
+  scheduledFor        DateTime?            @map("scheduled_for")
+  publishError        String?              @map("publish_error")
+
+  createdAt           DateTime             @default(now()) @map("created_at")
+  updatedAt           DateTime             @updatedAt @map("updated_at")
+
+  project             Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  author              User                 @relation(fields: [authorId], references: [id])
+
+  @@unique([projectId, slug])
+  @@index([status, scheduledFor])
+  @@map("changelog_posts")
+}
+
+model AIJob {
+  id            String      @id @default(cuid())
+  projectId     String      @map("project_id")
+  jobType       AIJobType   @map("job_type")
+
+  status        AIJobStatus @default(PENDING)
+
+  inputTokens   Int?        @map("input_tokens")
+  outputTokens  Int?        @map("output_tokens")
+  costUsd       Decimal?    @map("cost_usd") @db.Decimal(10, 6)
+
+  modelUsed     String?     @map("model_used")
+  durationMs    Int?        @map("duration_ms")
+
+  retryCount    Int         @default(0) @map("retry_count")
+  errorMessage  String?     @map("error_message")
+
+  createdAt     DateTime    @default(now()) @map("created_at")
+  completedAt   DateTime?   @map("completed_at")
+
+  project       Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("ai_jobs")
+}
+
+model UserActionLog {
+  id          String   @id @default(cuid())
+  userId      String   @map("user_id")
+  projectId   String   @map("project_id")
+
+  targetType  String   @map("target_type") // e.g. "ChangeCandidate", "ChangelogPost"
+  targetId    String   @map("target_id")
+
+  actionType  String   @map("action_type") // edit | delete | restore | publish | reject | mark_inaccurate
+
+  beforeText  String?  @map("before_text")
+  afterText   String?  @map("after_text")
+
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("user_action_logs")
+}
+
+model Subscription {
+  id                    String   @id @default(cuid())
+  workspaceId           String   @unique @map("workspace_id")
+
+  stripeCustomerId      String?  @map("stripe_customer_id")
+  stripeSubscriptionId  String?  @map("stripe_subscription_id")
+
+  plan                  WorkspacePlan
+
+  aiGenerationsUsed     Int      @default(0) @map("ai_generations_used")
+  aiGenerationsLimit    Int      @map("ai_generations_limit")
+
+  billingCycleStart     DateTime @map("billing_cycle_start")
+
+  status                String   @default("active") // active | past_due | canceled
+
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  workspace             Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@map("subscriptions")
+}
+
+model FreeToolLead {
+  id                 String   @id @default(cuid())
+  sessionId          String   @map("session_id")
+
+  inputType          String   @map("input_type")
+  inputTextHash      String   @map("input_text_hash")
+
+  outputPreview      String?  @map("output_preview")
+
+  convertedToUserId  String?  @map("converted_to_user_id")
+
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  @@map("free_tool_leads")
+}
+
+model Waitlist {
+  id             String   @id @default(cuid())
+  email          String   @unique
+  name           String?
+  company        String?
+  interestedPlan String?  @map("interested_plan") // free | starter | pro | team
+  notes          String?  // why they are interested, use case
+  source         String?  // landing | pricing | tools | hero | etc.
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@map("waitlist")
+}

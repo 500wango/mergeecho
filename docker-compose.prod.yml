@@ -1,0 +1,47 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mergeecho-db-prod
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mergeecho}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-mergeecho}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mergeecho} -d ${POSTGRES_DB:-mergeecho}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - mergeecho-net
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mergeecho-app
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env.production
+    # DATABASE_URL should be set in .env.production using 'postgres' as host for Docker network:
+    # DATABASE_URL=postgresql://user:pass@postgres:5432/db?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - mergeecho-net
+    # Note: If using Cloudflare Tunnel, you can run cloudflared separately on host or add as sidecar.
+    # The app will be reachable at http://localhost:3000 inside the VPS.
+
+volumes:
+  postgres_data:
+
+networks:
+  mergeecho-net:
+    driver: bridge

@@ -1,0 +1,466 @@
+"use server"
+
+import { auth } from "@/auth"
+import { prisma } from "@/lib/prisma"
+import { revalidatePath } from "next/cache"
+import { requireProjectAccess } from "@/lib/access"
+import { listInstallationRepositories } from "@/lib/github"
+import { inngest } from "@/lib/inngest"
+import {
+  archiveChangelogPost,
+  getDraftPublishReadiness,
+  publishChangelogDraft,
+  restoreArchivedChangelogPost,
+} from "@/lib/publishing"
+import { redirect } from "next/navigation"
+import { z } from "zod"
+
+const ProjectSettingsSchema = z.object({
+  description: z.string().trim().max(500),
+  defaultAudience: z.enum(["customer", "developer", "internal", "support"]),
+  defaultTone: z.enum(["plain", "professional", "friendly", "technical"]),
+})
+
+const RepositorySettingsSchema = z.object({
+  watchedBranches: z.string().trim().max(500),
+  labelFilters: z.string().trim().max(500),
+  ignoredKeywords: z.string().trim().max(500),
+})
+
+const ReleaseDraftSchema = z.object({
+  title: z.string().trim().min(1).max(160),
+  version: z.string().trim().max(80),
+})
+
+const ScheduleSchema = z.object({
+  scheduledFor: z.string().trim().min(1).max(64),
+})
+
+function listFromInput(value: string) {
+  return [...new Set(value.split(",").map((item) => item.trim()).filter(Boolean))]
+}
+
+function revalidateProject(projectId: string) {
+  revalidatePath(`/dashboard/projects/${projectId}`)
+  revalidatePath(`/dashboard/projects/${projectId}/settings`)
+}
+
+export async function connectRepository(projectId: string, repoFullName: string, selectedInstallationId?: string) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+
+  await requireProjectAccess(projectId, session.user.id, { write: true })
+  const integrations = await prisma.repositoryIntegration.findMany({ where: { projectId } })
+
+  const existingInstall = selectedInstallationId
+    ? integrations.find((integration) => integration.githubInstallationId === selectedInstallationId)
+    : integrations.find((integration) => integration.githubInstallationId)
+
+  if (!existingInstall?.githubInstallationId) {
+    throw new Error("Please install the GitHub App first")
+  }
+
+  const installationId = existingInstall.githubInstallationId
+
+  const [owner, repo] = repoFullName.split("/")
+  if (!owner || !repo || repoFullName !== `${owner}/${repo}`) {
+    throw new Error("Repository must use the owner/repository format")
+  }
+
+  const repositories = await listInstallationRepositories(Number(installationId))
+  const repository = repositories.find((item) => item.fullName.toLowerCase() === repoFullName.toLowerCase())
+  if (!repository) {
+    throw new Error("The installed GitHub App cannot access this repository")
+  }
+
+  await prisma.repositoryIntegration.upsert({
+    where: { projectId_repoFullName: { projectId, repoFullName: repository.fullName } },
+    create: {
+      projectId,
+      githubInstallationId: installationId,
+      githubRepoId: repository.id,
+      repoFullName: repository.fullName,
+      watchedBranches: repository.defaultBranch ? [repository.defaultBranch] : ["main", "master"],
+      labelFilters: [],
+      ignoreRules: { ignoredKeywords: [] },
+      isActive: true,
+    },
+    update: {
+      githubInstallationId: installationId,
+      githubRepoId: repository.id,
+      isActive: true,
+    },
+  })
+
+  revalidateProject(projectId)
+}
+
+export async function connectRepositoryFromSelection(projectId: string, formData: FormData) {
+  const selection = String(formData.get("repository") || "")
+  const separator = selection.indexOf("::")
+  if (separator <= 0) throw new Error("Choose a repository")
+
+  const installationId = selection.slice(0, separator)
+  const repoFullName = selection.slice(separator + 2)
+  await connectRepository(projectId, repoFullName, installationId)
+}
+
+export async function connectRepositoryManually(projectId: string, formData: FormData) {
+  const repoFullName = String(formData.get("repoFullName") || "").trim()
+  const installationId = String(formData.get("installationId") || "").trim() || undefined
+  await connectRepository(projectId, repoFullName, installationId)
+}
+
+export async function updateProjectSettings(projectId: string, formData: FormData) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+
+  await requireProjectAccess(projectId, session.user.id, { write: true })
+  const parsed = ProjectSettingsSchema.safeParse({
+    description: formData.get("description"),
+    defaultAudience: formData.get("defaultAudience"),
+    defaultTone: formData.get("defaultTone"),
+  })
+  if (!parsed.success) throw new Error("Invalid project settings")
+
+  await prisma.project.update({
+    where: { id: projectId },
+    data: {
+      description: parsed.data.description || null,
+      defaultAudience: parsed.data.defaultAudience,
+      defaultTone: parsed.data.defaultTone,
+    },
+  })
+
+  await prisma.userActionLog.create({
+    data: {
+      userId: session.user.id,
+      projectId,
+      targetType: "Project",
+      targetId: projectId,
+      actionType: "update_settings",
+    },
+  })
+
+  revalidateProject(projectId)
+}
+
+export async function updateRepositorySettings(projectId: string, integrationId: string, formData: FormData) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+
+  await requireProjectAccess(projectId, session.user.id, { write: true })
+  const parsed = RepositorySettingsSchema.safeParse({
+    watchedBranches: formData.get("watchedBranches"),
+    labelFilters: formData.get("labelFilters"),
+    ignoredKeywords: formData.get("ignoredKeywords"),
+  })
+  if (!parsed.success) throw new Error("Invalid repository settings")
+
+  const watchedBranches = listFromInput(parsed.data.watchedBranches)
+  if (watchedBranches.length === 0) throw new Error("Track at least one branch")
+
+  const integration = await prisma.repositoryIntegration.findFirst({
+    where: { id: integrationId, projectId },
+  })
+  if (!integration || !integration.isActive) throw new Error("Repository integration not found")
+
+  await prisma.repositoryIntegration.update({
+    where: { id: integrationId },
+    data: {
+      watchedBranches,
+      labelFilters: listFromInput(parsed.data.labelFilters),
+      ignoreRules: { ignoredKeywords: listFromInput(parsed.data.ignoredKeywords) },
+    },
+  })
+
+  await prisma.userActionLog.create({
+    data: {
+      userId: session.user.id,
+      projectId,
+      targetType: "RepositoryIntegration",
+      targetId: integrationId,
+      actionType: "update_rules",
+    },
+  })
+
+  revalidateProject(projectId)
+}
+
+export async function disconnectRepository(projectId: string, integrationId: string) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+
+  await requireProjectAccess(projectId, session.user.id, { write: true })
+  const integration = await prisma.repositoryIntegration.findFirst({
+    where: { id: integrationId, projectId },
+  })
+  if (!integration) throw new Error("Repository integration not found")
+
+  await prisma.repositoryIntegration.update({
+    where: { id: integrationId },
+    data: { isActive: false },
+  })
+
+  await prisma.userActionLog.create({
+    data: {
+      userId: session.user.id,
+      projectId,
+      targetType: "RepositoryIntegration",
+      targetId: integrationId,
+      actionType: "disconnect",
+    },
+  })
+
+  revalidateProject(projectId)
+}
+
+/** Drop inactive placeholders and unreachable GitHub App installations. */
+export async function pruneStaleGitHubInstallations(projectId: string) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+  await requireProjectAccess(projectId, session.user.id, { write: true })
+
+  const integrations = await prisma.repositoryIntegration.findMany({ where: { projectId } })
+  const installationIds = [
+    ...new Set(integrations.flatMap((i) => (i.githubInstallationId ? [i.githubInstallationId] : []))),
+  ]
+
+  const staleIds: string[] = []
+  for (const installationId of installationIds) {
+    try {
+      await listInstallationRepositories(Number(installationId))
+    } catch {
+      staleIds.push(installationId)
+    }
+  }
+
+  await prisma.repositoryIntegration.deleteMany({
+    where: {
+      projectId,
+      OR: [
+        { repoFullName: { startsWith: "__installation_" } },
+        ...(staleIds.length ? [{ githubInstallationId: { in: staleIds } }] : []),
+      ],
+    },
+  })
+
+  await prisma.userActionLog.create({
+    data: {
+      userId: session.user.id,
+      projectId,
+      targetType: "RepositoryIntegration",
+      targetId: "stale-install",
+      actionType: "prune_stale_installations",
+      afterText: JSON.stringify({ staleIds }),
+    },
+  })
+
+  revalidateProject(projectId)
+}
+
+export async function retrySourceEvent(projectId: string, sourceEventId: string) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+
+  await requireProjectAccess(projectId, session.user.id, { write: true })
+  const sourceEvent = await prisma.sourceEvent.findFirst({
+    where: { id: sourceEventId, projectId },
+    select: {
+      id: true,
+      processingStatus: true,
+      repoFullName: true,
+      githubInstallationId: true,
+      pullNumber: true,
+    },
+  })
+
+  if (!sourceEvent) throw new Error("Source event not found")
+  if (sourceEvent.processingStatus !== "FAILED") {
+    throw new Error("Only failed events can be retried manually")
+  }
+  if (!sourceEvent.repoFullName || !sourceEvent.githubInstallationId || !sourceEvent.pullNumber) {
+    throw new Error("This event is missing GitHub retry information")
+  }
+
+  // A failure can occur after partial evidence was stored. Remove only data
+  // associated with this failed event so a retry produces one clean candidate set.
+  await prisma.$transaction([
+    prisma.changeCandidate.deleteMany({ where: { sourceEventId } }),
+    prisma.sourceEvidence.deleteMany({ where: { sourceEventId } }),
+    prisma.sourceEvent.update({
+      where: { id: sourceEventId },
+      data: {
+        processingStatus: "PENDING",
+        processingStartedAt: null,
+        processedAt: null,
+        lastError: null,
+      },
+    }),
+  ])
+
+  await inngest.send({
+    id: `github-pr-manual-retry:${sourceEventId}:${Date.now()}`,
+    name: "github/pr.merged",
+    data: {
+      sourceEventId,
+      projectId,
+      repoFullName: sourceEvent.repoFullName,
+      pullNumber: sourceEvent.pullNumber,
+      installationId: Number(sourceEvent.githubInstallationId),
+      retryKey: `manual:${sourceEventId}:${Date.now()}`,
+    },
+  })
+
+  await prisma.userActionLog.create({
+    data: {
+      userId: session.user.id,
+      projectId,
+      targetType: "SourceEvent",
+      targetId: sourceEventId,
+      actionType: "retry",
+    },
+  })
+
+  revalidateProject(projectId)
+}
+
+export async function createReleaseDraft(projectId: string, formData: FormData) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+
+  await requireProjectAccess(projectId, session.user.id, { write: true })
+  const parsed = ReleaseDraftSchema.safeParse({
+    title: formData.get("title") || "Draft Release",
+    version: formData.get("version") || "",
+  })
+  if (!parsed.success) throw new Error("Invalid release details")
+
+  const draft = await prisma.changelogPost.create({
+    data: {
+      projectId,
+      title: parsed.data.title,
+      version: parsed.data.version || null,
+      slug: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      bodyMarkdown: "# What’s new\n\n",
+      status: "DRAFT",
+      authorId: session.user.id,
+      sourceCandidateIds: [],
+    },
+  })
+
+  revalidateProject(projectId)
+  redirect(`/dashboard/projects/${projectId}?draft=${draft.id}`)
+}
+
+export async function scheduleDraft(projectId: string, draftId: string, formData: FormData) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+
+  await requireProjectAccess(projectId, session.user.id, { write: true })
+  const parsed = ScheduleSchema.safeParse({ scheduledFor: formData.get("scheduledFor") })
+  if (!parsed.success) throw new Error("Choose a valid publishing time")
+
+  const scheduledFor = new Date(parsed.data.scheduledFor)
+  if (Number.isNaN(scheduledFor.getTime()) || scheduledFor <= new Date()) {
+    throw new Error("Scheduled publishing time must be in the future")
+  }
+
+  const draft = await prisma.changelogPost.findFirst({ where: { id: draftId, projectId, status: "DRAFT" } })
+  if (!draft) throw new Error("Draft not found")
+
+  const readiness = await getDraftPublishReadiness(projectId, draftId)
+  if (readiness.errors.length > 0) {
+    throw new Error(`Quality Gate failed: ${readiness.errors.join("; ")}`)
+  }
+  if (readiness.warnings.length > 0) {
+    throw new Error("Resolve the release review warnings before scheduling. Scheduled releases cannot acknowledge warnings automatically.")
+  }
+
+  await prisma.$transaction(async (tx) => {
+    const schedule = await tx.changelogPost.updateMany({
+      where: { id: draftId, projectId, status: "DRAFT", scheduledFor: null },
+      data: { scheduledFor, publishError: null },
+    })
+    if (schedule.count !== 1) {
+      throw new Error("Draft is no longer available to schedule. Reload the page before trying again.")
+    }
+
+    await tx.userActionLog.create({
+      data: {
+        userId: session.user.id,
+        projectId,
+        targetType: "ChangelogPost",
+        targetId: draftId,
+        actionType: "schedule_publish",
+        afterText: scheduledFor.toISOString(),
+      },
+    })
+  })
+
+  revalidateProject(projectId)
+}
+
+export async function cancelDraftSchedule(projectId: string, draftId: string) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+
+  await requireProjectAccess(projectId, session.user.id, { write: true })
+  await prisma.$transaction(async (tx) => {
+    const canceled = await tx.changelogPost.updateMany({
+      where: { id: draftId, projectId, status: "DRAFT", scheduledFor: { not: null } },
+      data: { scheduledFor: null },
+    })
+    if (canceled.count !== 1) throw new Error("Draft is not currently scheduled")
+
+    await tx.userActionLog.create({
+      data: {
+        userId: session.user.id,
+        projectId,
+        targetType: "ChangelogPost",
+        targetId: draftId,
+        actionType: "cancel_schedule",
+      },
+    })
+  })
+
+  revalidateProject(projectId)
+}
+
+export async function publishDraft(projectId: string, draftId: string | undefined, formData: FormData) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+
+  await requireProjectAccess(projectId, session.user.id, { write: true })
+  if (!draftId) throw new Error("Save a draft before publishing")
+
+  const { projectSlug } = await publishChangelogDraft({
+    projectId,
+    draftId,
+    actorId: session.user.id,
+    acknowledgeWarnings: formData.get("acknowledgeWarnings") === "on",
+  })
+
+  revalidateProject(projectId)
+  revalidatePath(`/changelog/${projectSlug}`)
+}
+
+export async function archiveRelease(projectId: string, postId: string) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+
+  await requireProjectAccess(projectId, session.user.id, { write: true })
+  const { projectSlug } = await archiveChangelogPost(projectId, postId, session.user.id)
+  revalidateProject(projectId)
+  revalidatePath(`/changelog/${projectSlug}`)
+}
+
+export async function restoreArchivedRelease(projectId: string, postId: string) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+
+  await requireProjectAccess(projectId, session.user.id, { write: true })
+  const { projectSlug } = await restoreArchivedChangelogPost(projectId, postId, session.user.id)
+  revalidateProject(projectId)
+  revalidatePath(`/changelog/${projectSlug}`)
+}
