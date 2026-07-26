@@ -7,10 +7,8 @@ import { Prisma } from "@/app/generated/prisma/client";
 import { captureError } from "@/lib/monitor";
 import { publishChangelogDraft } from "@/lib/publishing";
 import { runCompensationScan } from "@/lib/compensation";
-
-type IgnoreRules = {
-  ignoredKeywords?: string[];
-};
+import { getRepositoryIgnoreReason, getRepositoryIgnoreRules } from "@/lib/repository-filters";
+import { deliverReleaseEmails } from "@/lib/changelog-email-delivery";
 
 type MergedPREventData = {
   sourceEventId: string;
@@ -84,14 +82,11 @@ export const { GET, POST, PUT } = serve({
                 labels?: Array<{ name?: string }>;
                 title?: string;
                 body?: string | null;
+                user?: { login?: string };
               };
             } | undefined;
             const branch = pr?.pull_request?.base?.ref || "main";
             const labels = (pr?.pull_request?.labels || []).flatMap((label) => label.name ? [label.name] : []);
-            const ignoredKeywords = ((integration.ignoreRules as IgnoreRules | null)?.ignoredKeywords || [])
-              .map((keyword) => keyword.trim().toLowerCase())
-              .filter(Boolean);
-            const searchableText = `${pr?.pull_request?.title || ""}\n${pr?.pull_request?.body || ""}`.toLowerCase();
 
             if (integration.watchedBranches.length > 0 && !integration.watchedBranches.includes(branch)) {
               return { shouldProcess: false, reason: `branch ${branch} is not watched` };
@@ -99,9 +94,13 @@ export const { GET, POST, PUT } = serve({
             if (integration.labelFilters.length > 0 && !labels.some((label) => integration.labelFilters.includes(label))) {
               return { shouldProcess: false, reason: "PR does not have a required label" };
             }
-            if (ignoredKeywords.some((keyword) => searchableText.includes(keyword))) {
-              return { shouldProcess: false, reason: "PR matches an ignore keyword" };
-            }
+            const ignoreReason = getRepositoryIgnoreReason(getRepositoryIgnoreRules(integration.ignoreRules), {
+              title: pr?.pull_request?.title,
+              body: pr?.pull_request?.body,
+              labels,
+              author: pr?.pull_request?.user?.login,
+            });
+            if (ignoreReason) return { shouldProcess: false, reason: ignoreReason };
 
             return { shouldProcess: true, reason: null };
           });
@@ -126,6 +125,40 @@ export const { GET, POST, PUT } = serve({
             const [owner, repo] = repoFullName.split("/");
             return await fetchPullRequestData(octokit, owner, repo, pullNumber);
           });
+
+          const contentIgnoreReason = await step.run("apply-content-filters", async () => {
+            const integration = await prisma.repositoryIntegration.findFirst({
+              where: {
+                projectId,
+                repoFullName,
+                githubInstallationId: String(installationId),
+                isActive: true,
+              },
+              select: { ignoreRules: true },
+            });
+            if (!integration) return "repository is no longer connected";
+            return getRepositoryIgnoreReason(getRepositoryIgnoreRules(integration.ignoreRules), {
+              title: prData.title,
+              body: prData.body,
+              labels: prData.labels,
+              author: prData.author,
+              files: prData.files.map((file) => file.filename),
+            });
+          });
+
+          if (contentIgnoreReason) {
+            await step.run("mark-content-ignored", async () => {
+              await prisma.sourceEvent.update({
+                where: { id: sourceEventId },
+                data: {
+                  processingStatus: "IGNORED",
+                  lastError: contentIgnoreReason,
+                  processedAt: new Date(),
+                },
+              });
+            });
+            return { success: true, ignored: contentIgnoreReason };
+          }
 
           // Step 3: Create SourceEvidence records
           const evidenceRecords = await step.run("create-evidence", async () => {
@@ -251,6 +284,46 @@ export const { GET, POST, PUT } = serve({
     // Every five minutes, publish release batches whose scheduled time has
     // arrived. A quality-gate failure pauses the schedule and leaves a visible
     // reason on the draft for an owner or admin to resolve.
+    inngest.createFunction(
+      {
+        id: "deliver-changelog-release-emails",
+        name: "Deliver changelog release emails",
+        triggers: [{ event: "changelog/release.published" }],
+        retries: 4,
+        idempotency: "event.data.postId",
+      },
+      async ({ event, step }) => {
+        const postId = String(event.data.postId || "");
+        if (!postId) throw new Error("Release email event is missing postId");
+        return step.run("deliver-release-emails", () => deliverReleaseEmails(postId));
+      },
+    ),
+
+    // Reconcile recent releases in case the publish event could not be queued.
+    inngest.createFunction(
+      {
+        id: "reconcile-changelog-release-emails",
+        name: "Reconcile changelog release emails",
+        triggers: [{ cron: "*/15 * * * *" }],
+      },
+      async ({ step }) => {
+        const recentPosts = await step.run("find-recent-published-releases", () => prisma.changelogPost.findMany({
+          where: {
+            status: "PUBLISHED",
+            publishedAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+          },
+          select: { id: true },
+          orderBy: { publishedAt: "asc" },
+          take: 100,
+        }));
+        const results = [];
+        for (const post of recentPosts) {
+          results.push(await step.run(`reconcile-email-${post.id}`, () => deliverReleaseEmails(post.id)));
+        }
+        return { releases: recentPosts.length, results };
+      },
+    ),
+
     inngest.createFunction(
       {
         id: "publish-scheduled-releases",

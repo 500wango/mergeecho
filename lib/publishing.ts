@@ -1,5 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { runPublishContentGate, runQualityGate } from "@/lib/quality-gate";
+import { inngest } from "@/lib/inngest";
+import { captureError } from "@/lib/monitor";
 
 export type PublishDraftInput = {
   projectId: string;
@@ -148,6 +150,20 @@ export async function publishChangelogDraft({
     });
 
   });
+
+  try {
+    await inngest.send({
+      id: `release-published:${readiness.draft.id}`,
+      name: "changelog/release.published",
+      data: { postId: readiness.draft.id, projectId },
+    });
+  } catch (error) {
+    captureError(error instanceof Error ? error : new Error(String(error)), {
+      operation: "queue_release_email",
+      postId: readiness.draft.id,
+      projectId,
+    });
+  }
 
   return { projectSlug: readiness.projectSlug };
 }

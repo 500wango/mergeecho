@@ -7,23 +7,62 @@ const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined
 }
 
-const connectionString = process.env.DATABASE_URL!
-const dbUrl = new URL(connectionString)
+/**
+ * Build a pg Pool that works for:
+ * - Local dev: TCP (localhost:5432) or Unix socket (?host=/var/run/postgresql)
+ * - Production: Neon (requires TLS with full certificate verification)
+ */
+function createPool(connectionString: string): Pool {
+  const dbUrl = new URL(connectionString)
 
-const password = dbUrl.password ? decodeURIComponent(dbUrl.password) : undefined
-const host = dbUrl.hostname && dbUrl.hostname.startsWith('%2F') 
-  ? decodeURIComponent(dbUrl.hostname) 
-  : dbUrl.hostname || undefined
+  // libpq-style Unix socket: ?host=/var/run/postgresql
+  const hostParam = dbUrl.searchParams.get('host')
+  const decodedHostname = dbUrl.hostname.startsWith('%2F')
+    ? decodeURIComponent(dbUrl.hostname)
+    : dbUrl.hostname
+  const unixSocket =
+    hostParam?.startsWith('/') ? hostParam : decodedHostname.startsWith('/') ? decodedHostname : null
 
-const poolConfig: PoolConfig = {
-  user: dbUrl.username || undefined,
-  password,
-  host,
-  port: dbUrl.port ? parseInt(dbUrl.port, 10) : undefined,
-  database: dbUrl.pathname.replace(/^\//, '') || undefined,
+  if (unixSocket) {
+    const poolConfig: PoolConfig = {
+      user: dbUrl.username || undefined,
+      password: dbUrl.password ? decodeURIComponent(dbUrl.password) : undefined,
+      host: unixSocket,
+      database: dbUrl.pathname.replace(/^\//, '') || undefined,
+    }
+    return new Pool(poolConfig)
+  }
+
+  // TCP: local Postgres or Neon. Preserve standard connection-string options,
+  // but strip Prisma-only `schema` because pg does not use it.
+  const urlForPg = new URL(connectionString)
+  urlForPg.searchParams.delete('schema')
+  const isNeon = decodedHostname.endsWith('.neon.tech')
+  const sslMode = urlForPg.searchParams.get('sslmode')
+  const wantsVerifiedSsl =
+    isNeon || sslMode === 'require' || sslMode === 'verify-full' || sslMode === 'verify-ca'
+
+  const poolConfig: PoolConfig = {
+    connectionString: urlForPg.toString(),
+  }
+
+  if (wantsVerifiedSsl) {
+    // pg gives connection-string SSL options precedence over PoolConfig.ssl.
+    // Remove sslmode first so this verified TLS configuration cannot be overwritten.
+    urlForPg.searchParams.delete('sslmode')
+    poolConfig.connectionString = urlForPg.toString()
+    poolConfig.ssl = { rejectUnauthorized: true }
+  }
+
+  return new Pool(poolConfig)
 }
 
-const pool = new Pool(poolConfig)
+const connectionString = process.env.DATABASE_URL
+if (!connectionString) {
+  throw new Error('DATABASE_URL is not set')
+}
+
+const pool = createPool(connectionString)
 const adapter = new PrismaPg(pool)
 
 export const prisma =

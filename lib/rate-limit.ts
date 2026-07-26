@@ -1,37 +1,44 @@
-/**
- * Simple in-memory rate limiter (for demo / small scale)
- * In production, use Upstash Redis, Vercel KV, or similar for distributed rate limiting.
- */
+import { createHash } from "node:crypto";
+import { prisma } from "@/lib/prisma";
+import { getRateLimitWindow } from "@/lib/rate-limit-utils";
 
-const requests = new Map<string, { count: number; resetTime: number }>();
+export { getClientIP, getRateLimitWindow } from "@/lib/rate-limit-utils";
 
 interface RateLimitOptions {
   limit: number;
   windowMs: number;
 }
 
-export function rateLimit(key: string, options: RateLimitOptions = { limit: 60, windowMs: 60 * 1000 }) {
+let lastCleanupAt = 0;
+
+export async function rateLimit(
+  key: string,
+  options: RateLimitOptions = { limit: 60, windowMs: 60 * 1000 },
+) {
+  if (!Number.isInteger(options.limit) || options.limit <= 0) {
+    throw new Error("Rate limit must be a positive integer");
+  }
+
   const now = Date.now();
-  const record = requests.get(key);
+  const keyHash = createHash("sha256").update(key).digest("hex");
+  const { windowStart, expiresAt } = getRateLimitWindow(now, options.windowMs);
 
-  if (!record || now > record.resetTime) {
-    requests.set(key, { count: 1, resetTime: now + options.windowMs });
-    return { success: true, remaining: options.limit - 1 };
+  // Cleanup is housekeeping only. Admission always uses the atomic upsert.
+  if (now - lastCleanupAt > 5 * 60 * 1000) {
+    lastCleanupAt = now;
+    await prisma.rateLimitBucket.deleteMany({ where: { expiresAt: { lt: new Date(now) } } });
   }
 
-  if (record.count >= options.limit) {
-    return { success: false, remaining: 0 };
-  }
+  const bucket = await prisma.rateLimitBucket.upsert({
+    where: { keyHash_windowStart: { keyHash, windowStart } },
+    create: { keyHash, windowStart, expiresAt, requestCount: 1 },
+    update: { requestCount: { increment: 1 }, expiresAt },
+    select: { requestCount: true },
+  });
 
-  record.count++;
-  return { success: true, remaining: options.limit - record.count };
-}
-
-// Helper to get client IP (best effort)
-export function getClientIP(req: Request): string {
-  const forwarded = req.headers.get('x-forwarded-for');
-  if (forwarded) {
-    return forwarded.split(',')[0].trim();
-  }
-  return 'unknown';
+  return {
+    success: bucket.requestCount <= options.limit,
+    remaining: Math.max(options.limit - bucket.requestCount, 0),
+    resetAt: expiresAt,
+  };
 }

@@ -1,21 +1,22 @@
 version: '3.8'
 
+# Production: app + one-shot migration job. Database is Neon (external managed Postgres).
+# Local Postgres is for development only (docker-compose.yml or system PostgreSQL).
+#
+# Usage:
+#   cp .env.production.example .env.production
+#   # set DATABASE_URL / DIRECT_URL to Neon URLs with sslmode=require
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up --build -d
+
 services:
-  postgres:
-    image: postgres:16-alpine
-    container_name: mergeecho-db-prod
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-mergeecho}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB:-mergeecho}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mergeecho} -d ${POSTGRES_DB:-mergeecho}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migrator
+    env_file:
+      - ${PRODUCTION_ENV_FILE:-.env.production}
+    restart: "no"
     networks:
       - mergeecho-net
 
@@ -23,24 +24,52 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      target: runner
     container_name: mergeecho-app
     restart: unless-stopped
     ports:
       - "3000:3000"
     env_file:
-      - .env.production
-    # DATABASE_URL should be set in .env.production using 'postgres' as host for Docker network:
-    # DATABASE_URL=postgresql://user:pass@postgres:5432/db?schema=public
+      - ${PRODUCTION_ENV_FILE:-.env.production}
+    environment:
+      NODE_ENV: production
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     networks:
       - mergeecho-net
-    # Note: If using Cloudflare Tunnel, you can run cloudflared separately on host or add as sidecar.
-    # The app will be reachable at http://localhost:3000 inside the VPS.
+    # Note: If using Cloudflare Tunnel, run cloudflared on the host or as a sidecar.
+    # The app listens on http://localhost:3000 inside the VPS.
 
-volumes:
-  postgres_data:
+  backup:
+    image: ${PG_DUMP_IMAGE:-postgres:17-alpine}
+    profiles:
+      - ops
+    env_file:
+      - ${PRODUCTION_ENV_FILE:-.env.production}
+    environment:
+      BACKUP_FILE: ${BACKUP_FILE:-backup.sql}
+    user: "${BACKUP_UID:-0}:${BACKUP_GID:-0}"
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/backups
+    entrypoint:
+      - /bin/sh
+      - -ec
+    command:
+      - |
+        DUMP_URL="$${DIRECT_URL:-$${DATABASE_URL:-}}"
+        if [ -z "$$DUMP_URL" ]; then
+          echo "DATABASE_URL is not set" >&2
+          exit 1
+        fi
+        TEMP_FILE="/backups/.$$BACKUP_FILE.tmp"
+        trap 'rm -f "$$TEMP_FILE" "$$TEMP_FILE.gz"' EXIT
+        pg_dump "$$DUMP_URL" > "$$TEMP_FILE"
+        gzip "$$TEMP_FILE"
+        mv "$$TEMP_FILE.gz" "/backups/$$BACKUP_FILE.gz"
+        trap - EXIT
+    networks:
+      - mergeecho-net
 
 networks:
   mergeecho-net:

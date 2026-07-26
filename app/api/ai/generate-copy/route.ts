@@ -19,7 +19,7 @@ export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const limitResult = rateLimit(`ai-generate:${session.user.id}:${getClientIP(req)}`, { limit: 10, windowMs: 60 * 1000 });
+  const limitResult = await rateLimit(`ai-generate:${session.user.id}:${getClientIP(req)}`, { limit: 10, windowMs: 60 * 1000 });
   if (!limitResult.success) {
     return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
   }

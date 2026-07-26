@@ -14,6 +14,7 @@ import {
 } from "@/lib/publishing"
 import { redirect } from "next/navigation"
 import { z } from "zod"
+import { getRepositoryIgnoreRules } from "@/lib/repository-filters"
 
 const ProjectSettingsSchema = z.object({
   description: z.string().trim().max(500),
@@ -25,6 +26,9 @@ const RepositorySettingsSchema = z.object({
   watchedBranches: z.string().trim().max(500),
   labelFilters: z.string().trim().max(500),
   ignoredKeywords: z.string().trim().max(500),
+  ignoredLabels: z.string().trim().max(500),
+  ignoredAuthors: z.string().trim().max(500),
+  ignoredPaths: z.string().trim().max(500),
 })
 
 const ReleaseDraftSchema = z.object({
@@ -154,6 +158,9 @@ export async function updateRepositorySettings(projectId: string, integrationId:
     watchedBranches: formData.get("watchedBranches"),
     labelFilters: formData.get("labelFilters"),
     ignoredKeywords: formData.get("ignoredKeywords"),
+    ignoredLabels: formData.get("ignoredLabels"),
+    ignoredAuthors: formData.get("ignoredAuthors"),
+    ignoredPaths: formData.get("ignoredPaths"),
   })
   if (!parsed.success) throw new Error("Invalid repository settings")
 
@@ -164,13 +171,20 @@ export async function updateRepositorySettings(projectId: string, integrationId:
     where: { id: integrationId, projectId },
   })
   if (!integration || !integration.isActive) throw new Error("Repository integration not found")
+  const existingIgnoreRules = getRepositoryIgnoreRules(integration.ignoreRules)
 
   await prisma.repositoryIntegration.update({
     where: { id: integrationId },
     data: {
       watchedBranches,
       labelFilters: listFromInput(parsed.data.labelFilters),
-      ignoreRules: { ignoredKeywords: listFromInput(parsed.data.ignoredKeywords) },
+      ignoreRules: {
+        ...existingIgnoreRules,
+        ignoredKeywords: listFromInput(parsed.data.ignoredKeywords),
+        ignoredLabels: listFromInput(parsed.data.ignoredLabels),
+        ignoredAuthors: listFromInput(parsed.data.ignoredAuthors),
+        ignoredPaths: listFromInput(parsed.data.ignoredPaths),
+      },
     },
   })
 

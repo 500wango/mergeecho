@@ -2,12 +2,20 @@
 
 import { useState } from 'react'
 
-export default function CopyLink({ url, label = 'Copy link' }: { url: string; label?: string }) {
+export default function CopyLink({
+  url,
+  value,
+  label = 'Copy link',
+}: {
+  url?: string
+  value?: string
+  label?: string
+}) {
   const [copied, setCopied] = useState(false)
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(url)
+      await navigator.clipboard.writeText(value ?? url ?? '')
       setCopied(true)
       setTimeout(() => setCopied(false), 1800)
     } catch {}
@@ -16,7 +24,9 @@ export default function CopyLink({ url, label = 'Copy link' }: { url: string; la
   return (
     <button
       onClick={handleCopy}
+      type="button"
       className="text-xs text-white/50 hover:text-white underline decoration-white/30 hover:decoration-white"
+      aria-live="polite"
     >
       {copied ? 'Copied!' : label}
     </button>

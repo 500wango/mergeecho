@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { disconnectRepository, updateProjectSettings } from "../actions";
+import CopyLink from "@/components/CopyLink";
 
 export default async function ProjectSettingsPage({ params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -28,6 +29,8 @@ export default async function ProjectSettingsPage({ params }: { params: Promise<
   if (!project) return <div className="p-10 text-white">Project not found</div>;
 
   const canWrite = ["OWNER", "ADMIN"].includes(project.workspace.members[0]?.role || "");
+  const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://mergeecho.com").replace(/\/$/, "");
+  const widgetSnippet = `<div data-mergeecho-widget="${project.slug}"></div>\n<script async src="${appUrl}/api/embed/${project.slug}"></script>`;
 
   return (
     <div className="min-h-screen bg-zinc-950 text-white">
@@ -94,6 +97,40 @@ export default async function ProjectSettingsPage({ params }: { params: Promise<
                 <p className="text-xs text-white/50">Only workspace owners and admins can change project settings.</p>
               )}
             </form>
+          </section>
+
+          <section className="bg-zinc-900 border border-white/10 rounded-2xl p-6">
+            <h2 className="font-semibold text-lg">Distribution</h2>
+            <p className="mt-1 text-sm text-white/60">Export your release history or show the latest updates inside your product.</p>
+
+            <div className="mt-5 grid gap-5">
+              <div className="rounded-xl border border-white/10 bg-black/20 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-medium">Markdown export</h3>
+                    <p className="mt-1 text-xs text-white/50">Download every published release in one portable Markdown file.</p>
+                  </div>
+                  <a
+                    href={`/api/projects/${id}/releases/markdown`}
+                    download
+                    className="rounded-lg border border-white/20 px-3 py-2 text-xs hover:bg-white/5"
+                  >
+                    Download Markdown
+                  </a>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-black/20 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-medium">Embedded changelog</h3>
+                    <p className="mt-1 text-xs text-white/50">Add this snippet where you want the latest five releases to appear.</p>
+                  </div>
+                  <CopyLink value={widgetSnippet} label="Copy embed code" />
+                </div>
+                <pre className="mt-3 overflow-x-auto rounded-lg border border-white/10 bg-black p-3 text-xs leading-relaxed text-white/70"><code>{widgetSnippet}</code></pre>
+              </div>
+            </div>
           </section>
 
           <section className="bg-zinc-900 border border-white/10 rounded-2xl p-6">

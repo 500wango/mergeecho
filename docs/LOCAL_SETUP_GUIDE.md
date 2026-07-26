@@ -63,6 +63,15 @@ MergeEcho 仅通过 GitHub 的公开 API 读取该 PR 的标题、描述和标�
 
 ## 二、启动本地基础服务
 
+### 数据库策略（重要）
+
+| 环境 | 数据库 | 配置文件 |
+|------|--------|----------|
+| **本地开发** | 本机 PostgreSQL 或 `docker compose` | `.env` |
+| **生产上线** | [Neon](https://console.neon.tech) 托管 Postgres | `.env.production` |
+
+本地 **不要** 把 Neon 连接串写进 `.env`，避免开发误连生产库。生产配置见 `docs/PRODUCTION_SETUP.md` §4。
+
 当前开发环境实际使用的是本机 PostgreSQL，而不是 Docker：
 
 ```text

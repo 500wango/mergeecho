@@ -1,7 +1,16 @@
 import Stripe from "stripe";
 import { PLAN_ENTITLEMENTS } from "@/lib/entitlements";
 
-const secretKey = process.env.STRIPE_SECRET_KEY || "sk_test_placeholder";
+function getStripeSecretKey() {
+  const configuredKey = process.env.STRIPE_SECRET_KEY?.trim();
+  if (configuredKey) return configuredKey;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("STRIPE_SECRET_KEY is required in production");
+  }
+  return "sk_test_placeholder";
+}
+
+const secretKey = getStripeSecretKey();
 export const stripe = new Stripe(secretKey, {
   apiVersion: "2026-06-24.dahlia",
 });
@@ -58,4 +67,3 @@ export function isConfiguredPriceId(priceId: string) {
   ];
   return !placeholders.includes(priceId) && priceId.length > 0;
 }
-

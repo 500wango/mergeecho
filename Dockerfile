@@ -8,7 +8,14 @@ WORKDIR /app
 
 # Copy package files
 COPY package.json package-lock.json* ./
-RUN npm ci --only=production && npm cache clean --force
+RUN npm ci && npm cache clean --force
+
+# Prisma CLI image used by docker-compose.prod.yml before the app starts.
+FROM deps AS migrator
+COPY prisma.config.ts ./
+COPY prisma ./prisma
+ENV NODE_ENV=production
+CMD ["npx", "prisma", "migrate", "deploy"]
 
 # Rebuild the source code only when needed
 FROM base AS builder

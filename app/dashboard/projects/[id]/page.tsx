@@ -32,6 +32,7 @@ import { getDraftPublishReadiness } from "@/lib/publishing"
 import DraftEditor from "@/components/DraftEditor"
 import CopyLink from "@/components/CopyLink"
 import { listInstallationRepositories } from "@/lib/github"
+import { getRepositoryIgnoreRules } from "@/lib/repository-filters"
 
 export default async function ProjectPage({ 
   params, 
@@ -45,6 +46,7 @@ export default async function ProjectPage({
   const { tab, installed, draft: requestedDraftId, sort } = await searchParams
   const justInstalled = installed === "true"
   const sortBy = sort === 'impact' ? 'impact' : 'default'
+  const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://mergeecho.com").replace(/\/$/, "")
 
   if (!session?.user) redirect("/login")
 
@@ -760,7 +762,7 @@ export default async function ProjectPage({
                       <a href={`/changelog/${project.slug}`} target="_blank" className="underline">
                         {post.version ? `${post.version} · ` : ''}{post.title} — {post.publishedAt ? new Date(post.publishedAt).toLocaleDateString() : ''}
                       </a>
-                      <CopyLink url={`https://mergeecho.com/changelog/${project.slug}`} label="Copy public link" />
+                      <CopyLink url={`${appUrl}/changelog/${project.slug}`} label="Copy public link" />
                       {canWrite && (
                         <form action={archiveRelease.bind(null, id, post.id)}>
                           <button type="submit" className="text-xs text-amber-300 hover:text-amber-200">Archive / retract</button>
@@ -977,17 +979,26 @@ export default async function ProjectPage({
             ) : (
               <div className="space-y-3">
                 {integrations.map((integration) => (
-                  <div key={integration.id} className="rounded-2xl border border-white/10 bg-zinc-900 px-6 py-5 flex items-center justify-between">
+                  <div key={integration.id} className="rounded-2xl border border-white/10 bg-zinc-900 px-6 py-5 flex items-start justify-between gap-5">
                     <div className="min-w-0 flex-1">
                       <div className="font-medium font-mono">{integration.repoFullName}</div>
                       <div className="text-xs text-white/50 mt-0.5">
                         Watching: {integration.watchedBranches.join(", ")} 
                         {integration.labelFilters.length > 0 && ` • Labels: ${integration.labelFilters.join(", ")}`}
                       </div>
-                      {getIgnoredKeywords(integration.ignoreRules).length > 0 && (
+                      {getRepositoryIgnoreRules(integration.ignoreRules).ignoredKeywords.length > 0 && (
                         <div className="text-xs text-white/50 mt-0.5">
-                          Ignoring PRs containing: {getIgnoredKeywords(integration.ignoreRules).join(", ")}
+                          Ignored keywords: {getRepositoryIgnoreRules(integration.ignoreRules).ignoredKeywords.join(", ")}
                         </div>
+                      )}
+                      {getRepositoryIgnoreRules(integration.ignoreRules).ignoredLabels.length > 0 && (
+                        <div className="text-xs text-white/50 mt-0.5">Ignored labels: {getRepositoryIgnoreRules(integration.ignoreRules).ignoredLabels.join(", ")}</div>
+                      )}
+                      {getRepositoryIgnoreRules(integration.ignoreRules).ignoredAuthors.length > 0 && (
+                        <div className="text-xs text-white/50 mt-0.5">Ignored authors: {getRepositoryIgnoreRules(integration.ignoreRules).ignoredAuthors.join(", ")}</div>
+                      )}
+                      {getRepositoryIgnoreRules(integration.ignoreRules).ignoredPaths.length > 0 && (
+                        <div className="text-xs text-white/50 mt-0.5">Ignored paths: {getRepositoryIgnoreRules(integration.ignoreRules).ignoredPaths.join(", ")}</div>
                       )}
 
                       {canWrite && (
@@ -1015,9 +1026,34 @@ export default async function ProjectPage({
                               Ignore keywords <span className="text-white/35">(optional, matched in PR title and description)</span>
                               <input
                                 name="ignoredKeywords"
-                                defaultValue={getIgnoredKeywords(integration.ignoreRules).join(", ")}
+                                defaultValue={getRepositoryIgnoreRules(integration.ignoreRules).ignoredKeywords.join(", ")}
                                 className="rounded-lg border border-white/15 bg-black px-3 py-2 text-sm text-white focus:border-white/40 focus:outline-none"
                               />
+                            </label>
+                            <label className="grid gap-1 text-xs text-white/60">
+                              Ignore labels <span className="text-white/35">(optional, exact match)</span>
+                              <input
+                                name="ignoredLabels"
+                                defaultValue={getRepositoryIgnoreRules(integration.ignoreRules).ignoredLabels.join(", ")}
+                                className="rounded-lg border border-white/15 bg-black px-3 py-2 text-sm text-white focus:border-white/40 focus:outline-none"
+                              />
+                            </label>
+                            <label className="grid gap-1 text-xs text-white/60">
+                              Ignore authors <span className="text-white/35">(optional, GitHub usernames)</span>
+                              <input
+                                name="ignoredAuthors"
+                                defaultValue={getRepositoryIgnoreRules(integration.ignoreRules).ignoredAuthors.join(", ")}
+                                className="rounded-lg border border-white/15 bg-black px-3 py-2 text-sm text-white focus:border-white/40 focus:outline-none"
+                              />
+                            </label>
+                            <label className="grid gap-1 text-xs text-white/60">
+                              Ignore paths <span className="text-white/35">(optional, prefixes such as docs/ or generated/*)</span>
+                              <input
+                                name="ignoredPaths"
+                                defaultValue={getRepositoryIgnoreRules(integration.ignoreRules).ignoredPaths.join(", ")}
+                                className="rounded-lg border border-white/15 bg-black px-3 py-2 text-sm text-white focus:border-white/40 focus:outline-none"
+                              />
+                              <span className="text-[11px] text-white/40">A PR is ignored by path only when every changed file matches.</span>
                             </label>
                             <button type="submit" className="justify-self-start rounded-lg bg-white px-3 py-2 text-xs font-medium text-black hover:bg-zinc-200">
                               Save repository rules
@@ -1108,12 +1144,6 @@ export default async function ProjectPage({
       </div>
     </div>
   )
-}
-
-function getIgnoredKeywords(ignoreRules: unknown) {
-  if (!ignoreRules || typeof ignoreRules !== "object" || !("ignoredKeywords" in ignoreRules)) return []
-  const value = (ignoreRules as { ignoredKeywords?: unknown }).ignoredKeywords
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
 }
 
 async function getProjectInsights(projectId: string) {

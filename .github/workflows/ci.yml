@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/mergeecho
+      NEXT_PUBLIC_APP_URL: https://mergeecho.example
+      AUTH_URL: https://mergeecho.example
+      AUTH_SECRET: ci-auth-secret
+      AUTH_GITHUB_ID: ci-github-oauth-id
+      AUTH_GITHUB_SECRET: ci-github-oauth-secret
+      GITHUB_APP_ID: "123"
+      GITHUB_APP_SLUG: mergeecho-ci
+      GITHUB_APP_PRIVATE_KEY: ci-private-key
+      GITHUB_WEBHOOK_SECRET: ci-webhook-secret
+      DEEPSEEK_API_KEY: ci-ai-key
+      DEFAULT_AI_MODEL: deepseek-chat
+      STRIPE_SECRET_KEY: sk_test_ci
+      NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: pk_test_ci
+      STRIPE_WEBHOOK_SECRET: whsec_ci
+      STRIPE_STARTER_MONTHLY: price_starter_monthly_ci
+      STRIPE_STARTER_YEARLY: price_starter_yearly_ci
+      STRIPE_PRO_MONTHLY: price_pro_monthly_ci
+      STRIPE_PRO_YEARLY: price_pro_yearly_ci
+      STRIPE_TEAM_MONTHLY: price_team_monthly_ci
+      STRIPE_TEAM_YEARLY: price_team_yearly_ci
+      INNGEST_EVENT_KEY: ci-inngest-event-key
+      INNGEST_SIGNING_KEY: ci-inngest-signing-key
+      SENTRY_DSN: https://public@example.ingest.sentry.io/1
+      NEXT_PUBLIC_SENTRY_DSN: https://public@example.ingest.sentry.io/1
+      RESEND_API_KEY: re_ci
+      EMAIL_FROM: updates@example.com
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build

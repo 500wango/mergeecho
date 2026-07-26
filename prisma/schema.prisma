@@ -214,6 +214,7 @@ model Project {
   changelogPosts    ChangelogPost[]
   aiJobs            AIJob[]
   actionLogs        UserActionLog[]
+  changelogSubscribers ChangelogSubscriber[]
 
   @@map("projects")
 }
@@ -354,6 +355,7 @@ model ChangelogPost {
 
   project             Project              @relation(fields: [projectId], references: [id], onDelete: Cascade)
   author              User                 @relation(fields: [authorId], references: [id])
+  emailDeliveries     ChangelogEmailDelivery[]
 
   @@unique([projectId, slug])
   @@index([status, scheduledFor])
@@ -457,4 +459,52 @@ model Waitlist {
   createdAt      DateTime @default(now()) @map("created_at")
 
   @@map("waitlist")
+}
+
+model RateLimitBucket {
+  id            String   @id @default(cuid())
+  keyHash       String   @map("key_hash")
+  windowStart   DateTime @map("window_start")
+  requestCount  Int      @default(0) @map("request_count")
+  expiresAt     DateTime @map("expires_at")
+
+  @@unique([keyHash, windowStart])
+  @@index([expiresAt])
+  @@map("rate_limit_buckets")
+}
+
+model ChangelogSubscriber {
+  id          String   @id @default(cuid())
+  projectId   String   @map("project_id")
+  email       String
+  status      String   @default("PENDING")
+  verifiedAt  DateTime? @map("verified_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  deliveries  ChangelogEmailDelivery[]
+
+  @@unique([projectId, email])
+  @@index([projectId, status])
+  @@map("changelog_subscribers")
+}
+
+model ChangelogEmailDelivery {
+  id            String   @id @default(cuid())
+  subscriberId  String   @map("subscriber_id")
+  postId        String   @map("post_id")
+  status        String   @default("PENDING")
+  attempts      Int      @default(0)
+  errorMessage  String?  @map("error_message")
+  sentAt        DateTime? @map("sent_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  subscriber    ChangelogSubscriber @relation(fields: [subscriberId], references: [id], onDelete: Cascade)
+  post          ChangelogPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([subscriberId, postId])
+  @@index([postId, status])
+  @@map("changelog_email_deliveries")
 }

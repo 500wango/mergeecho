@@ -62,35 +62,63 @@ Also update:
 - Stripe webhook: `https://yourdomain.com/api/stripe/webhook`
 - Inngest serve URL in dashboard: `https://yourdomain.com/api/inngest`
 
-## 4. DB Backups (Self-hosted Postgres on VPS)
+## 4. Database: Neon (production) + backups
 
-Use a simple cron script on the VPS:
+**Strategy**
+- **Local development**: local PostgreSQL (see `docs/LOCAL_SETUP_GUIDE.md`, `.env`)
+- **Production**: [Neon](https://console.neon.tech) managed Postgres (`.env.production`)
 
-Create `scripts/backup-db.sh`:
-```bash
-#!/bin/bash
-DATE=$(date +%F_%H-%M)
-BACKUP_DIR="/backups"
-mkdir -p $BACKUP_DIR
-docker exec mergeecho-db-prod pg_dump -U $POSTGRES_USER -d $POSTGRES_DB > $BACKUP_DIR/backup_$DATE.sql
-# Keep only last 7 days
-find $BACKUP_DIR -name "backup_*.sql" -mtime +7 -delete
-# Optional: rsync or upload to S3 / external storage
+### Create Neon project
+
+1. Sign up / log in at https://console.neon.tech
+2. Create a project (region close to your VPS/users)
+3. Open **Connection details** and copy:
+   - **Pooled** connection string → `DATABASE_URL` (host contains `-pooler`) — used by the app
+   - **Direct** connection string → `DIRECT_URL` (no `-pooler`) — used by Prisma migrations / optional `pg_dump`
+4. Keep Neon-recommended `sslmode=require` on both URLs. The app removes that libpq option before configuring Node `pg` with full CA verification.
+5. Quote both values in `.env.production`; copied Neon URLs may contain `&channel_binding=require`
+
+Example (shape only):
+
+```env
+DATABASE_URL="postgresql://USER:PASSWORD@ep-xxxx-pooler.region.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+DIRECT_URL="postgresql://USER:PASSWORD@ep-xxxx.region.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
 ```
 
-Make executable and add to crontab:
+The repository includes versioned Prisma migrations, including distributed rate-limit buckets and changelog email subscriptions. Run them through the dedicated Docker target if you need to initialize or update the database manually:
+
+```bash
+docker compose -f docker-compose.prod.yml \
+  --env-file .env.production \
+  run --build --rm migrate
+```
+
+The normal `docker compose up` command also runs this idempotent migration job before starting the app. It does not require Node, npm, Prisma, or PostgreSQL tools on the VPS host. There is no Postgres server container; Neon remains external.
+
+### Backups
+
+Neon provides automated backups / point-in-time recovery (plan-dependent). Enable or verify backups in the Neon console.
+
+Optional extra dump via `scripts/backup-db.sh`. The script asks Compose to load `.env.production` and runs `pg_dump` inside a PostgreSQL client container, preferring `DIRECT_URL` when set:
+
 ```bash
 chmod +x scripts/backup-db.sh
-crontab -e
-# Add: 0 3 * * * /path/to/scripts/backup-db.sh
+./scripts/backup-db.sh
+
+# Optional destinations/client overrides:
+BACKUP_DIR=/srv/mergeecho-backups \
+PG_DUMP_IMAGE=postgres:17-alpine \
+ENV_FILE=/path/to/mergeecho/.env.production \
+./scripts/backup-db.sh
 ```
 
-Store offsite if possible. Test restore procedure:
+Use a `PG_DUMP_IMAGE` major version that is the same as or newer than the Neon PostgreSQL version. The default is `postgres:17-alpine`. Dumps are written as `backup_YYYY-MM-DD_HH-MM-SS.sql.gz`; no host `pg_dump` installation is needed.
+
+Cron example:
+
 ```bash
-docker exec -i mergeecho-db-prod psql -U user -d db < backup.sql
+# 0 3 * * * ENV_FILE=/path/to/mergeecho/.env.production BACKUP_DIR=/srv/mergeecho-backups /path/to/mergeecho/scripts/backup-db.sh
 ```
-
-Add `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` to your .env.production.
 
 ## 5. Full error monitoring (Sentry DSN)
 
@@ -100,17 +128,35 @@ Add `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` to your .env.production.
   ```
   SENTRY_DSN=https://xxx@yyy.ingest.sentry.io/123
   NEXT_PUBLIC_SENTRY_DSN=https://xxx@yyy.ingest.sentry.io/123
+  SENTRY_TRACES_SAMPLE_RATE=0.1
   ```
 - Added to `lib/env.ts` schema.
 - Sentry configs (`sentry.*.config.ts`) already read the DSNs.
 - `lib/monitor.ts` uses `captureError` and breadcrumbs.
 - Used in AI pipeline, Inngest, publish, webhooks.
-- For production: disable `debug: true`, adjust sample rates if needed.
+- Production defaults to a 0.1 trace sample rate. Override it only after checking Sentry volume and cost.
 - Monitor dashboard for errors, performance, replays.
 
 Current status: Stubs upgraded to full by adding DSN support in env.
 
 **For VPS:** Just put in .env.production and restart the container/app. Sentry will auto-capture.
+
+## 5.1 Changelog email delivery
+
+MergeEcho uses Resend for double opt-in changelog subscriptions and release notifications. Verify your sending domain in Resend, then configure:
+
+```env
+RESEND_API_KEY=re_xxx
+EMAIL_FROM="MergeEcho Updates <updates@your-domain.com>"
+```
+
+The publish flow queues an Inngest delivery event. Sent messages are recorded per subscriber and release, retries skip successful deliveries, and a 15-minute reconciliation job catches publish events that could not be queued. Test confirmation, release delivery, and unsubscribe links before launch.
+
+## 5.2 Startup validation and rate limiting
+
+- `instrumentation.ts` validates all production secrets before the server accepts traffic. Missing auth, GitHub, Stripe, AI, Inngest, Sentry, or email configuration stops startup.
+- AI copy generation and public email subscription use PostgreSQL-backed fixed-window limits. Apply all migrations before starting the app.
+- `x-forwarded-for` uses the closest proxy's appended hop. Configure the VPS so clients cannot bypass the trusted reverse proxy and reach the app port directly.
 
 ## 6. Marketing complete
 
@@ -126,7 +172,7 @@ Mark as ready after final review of copy.
 ## 7. Free tools live
 
 - `/tools` and generators work without login.
-- Use Mock LLM when no OPENAI key (see `lib/ai.ts`).
+- Local development can use the Mock LLM without an API key. Production startup fails unless OpenAI or DeepSeek is configured.
 - No account required for basic usage.
 - Privacy note displayed.
 - Tested in E2E.
@@ -148,17 +194,17 @@ See `docs/SOCIAL_POSTS.md`
 
 1. **Provision VPS** (Hetzner CX22 or better, 4GB+ RAM recommended).
 2. Install Docker + Docker Compose.
-3. Clone repo, create `.env.production` with all secrets (use production values).
-4. Use `docker-compose.prod.yml` (see root of project):
+3. Create a **Neon** project and copy pooled + direct connection strings (see §4).
+4. Clone repo, create `.env.production` from `.env.production.example` with all secrets (including Neon `DATABASE_URL`).
+5. Build and start the app. Compose runs `prisma migrate deploy` in its dedicated container first, then starts the app only after migrations succeed:
    ```bash
-   cp .env.production .env
-   docker compose -f docker-compose.prod.yml up --build -d
+   docker compose -f docker-compose.prod.yml --env-file .env.production up --build -d
    ```
-5. Install cloudflared and run tunnel for public access.
-6. Update GitHub App, Stripe, Inngest dashboard with the public tunnel URL.
-7. Run migrations: `docker compose -f docker-compose.prod.yml exec app npx prisma migrate deploy`
-8. Test: Trigger a test PR merge and confirm its candidate appears. The Inngest endpoint also runs a daily compensation scan at 02:15 UTC.
-9. Set up cron for database backups. `npm run scan:compensation` remains available for an on-demand manual reconciliation.
+6. Check `docker compose -f docker-compose.prod.yml ps -a`; the migration service must show exit code 0 and the app must be running.
+7. Install cloudflared and run tunnel for public access.
+8. Update GitHub App, Stripe, Inngest dashboard with the public tunnel URL.
+9. Test: Trigger a test PR merge and confirm its candidate appears. The Inngest endpoint also runs a daily compensation scan at 02:15 UTC.
+10. Confirm Neon backups in the console; optionally schedule `scripts/backup-db.sh`. `npm run scan:compensation` remains available for on-demand reconciliation.
 
 ### Environment
 - Use `.env.production` (never commit).

@@ -8,26 +8,29 @@ Turn every merge into a customer-ready update.
 
 - Next.js 16 (App Router) + TypeScript + Tailwind
 - PostgreSQL + Prisma 7
+  - **Local dev**: local Postgres (system or `docker compose`)
+  - **Production**: [Neon](https://neon.tech)
 - Auth.js (NextAuth v5) + GitHub OAuth
-- Inngest (planned)
-- Stripe (planned)
+- Inngest
+- Stripe
 
 See full details in `docs/MergeEcho_DevPlan.md`, `docs/MergeEcho_PRD_v1.3.md`, and `docs/PRODUCTION_SETUP.md` (for launch).
 
 ## Getting Started (Local)
 
-1. **Start the database**
+1. **Start the local database** (not Neon)
 
    ```bash
    docker compose up -d
-   # or use Prisma local postgres (see .env)
+   # or use system PostgreSQL — keep DATABASE_URL in .env pointed at localhost
    ```
 
 2. **Configure environment**
 
    ```bash
    cp .env.example .env
-   # Edit .env — at minimum set AUTH_GITHUB_ID / AUTH_GITHUB_SECRET for login
+   # Edit .env — local Postgres URL only; Neon goes in .env.production for deploy
+   # At minimum set AUTH_GITHUB_ID / AUTH_GITHUB_SECRET for login
    ```
 
 3. **Install + generate**
