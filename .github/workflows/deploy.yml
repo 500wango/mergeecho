@@ -91,6 +91,35 @@ jobs:
             exit 1
           fi
 
+          # Keep the deploy clone's runtime env in sync with repository secrets.
+          # The checked-in template may still contain placeholder OAuth values,
+          # and relying on Compose interpolation alone makes that easy to miss.
+          set_env_value() {
+            local key="$1"
+            local value="$2"
+            local file="$3"
+            local tmp="${file}.tmp.$$"
+            local found=0
+
+            while IFS= read -r line || [ -n "${line}" ]; do
+              case "${line}" in
+                "${key}"=*)
+                  printf '%s=%s\n' "${key}" "${value}"
+                  found=1
+                  ;;
+                *)
+                  printf '%s\n' "${line}"
+                  ;;
+              esac
+            done < "${file}" > "${tmp}"
+
+            if [ "${found}" -eq 0 ]; then
+              printf '%s=%s\n' "${key}" "${value}" >> "${tmp}"
+            fi
+            chmod 600 "${tmp}"
+            mv "${tmp}" "${file}"
+          }
+
           cd "${APP_DIR}"
 
           REPO_SLUG="${{ github.repository }}"
@@ -121,6 +150,10 @@ jobs:
           # Drop local edits in the deploy clone (secrets stay in untracked .env.production).
           git reset --hard HEAD
           git clean -fd -e .env.production -e .env -e backups/
+
+          set_env_value AUTH_GITHUB_ID "${AUTH_GITHUB_ID}" "${ENV_FILE}"
+          set_env_value AUTH_GITHUB_SECRET "${AUTH_GITHUB_SECRET}" "${ENV_FILE}"
+          echo "==> GitHub OAuth credentials configured (id length ${#AUTH_GITHUB_ID}, secret length ${#AUTH_GITHUB_SECRET})"
 
           echo "==> Building and starting stack"
           docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" up --build -d --remove-orphans
