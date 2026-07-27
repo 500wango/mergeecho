@@ -82,6 +82,15 @@ export interface LLMProvider {
 
 let cachedProvider: LLMProvider | null = null;
 
+const DEFAULT_AI_REQUEST_TIMEOUT_MS = 90_000;
+
+function getAIRequestTimeoutMs() {
+  const configured = Number(process.env.AI_REQUEST_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured > 0
+    ? configured
+    : DEFAULT_AI_REQUEST_TIMEOUT_MS;
+}
+
 export function getLLMProvider(): LLMProvider {
   if (cachedProvider) return cachedProvider;
 
@@ -116,6 +125,10 @@ class OpenAIProvider implements LLMProvider {
     this.client = new OpenAI({
       apiKey,
       baseURL: baseURL || undefined,
+      // Let Inngest own retries so a stalled provider request cannot occupy a
+      // function run for the OpenAI SDK's ten-minute default timeout.
+      timeout: getAIRequestTimeoutMs(),
+      maxRetries: 0,
     });
   }
 
