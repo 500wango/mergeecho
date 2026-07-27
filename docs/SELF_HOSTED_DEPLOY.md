@@ -45,9 +45,13 @@ docker compose version
 sudo mkdir -p /opt/mergeecho
 sudo chown "$USER:$USER" /opt/mergeecho
 
-git clone git@github.com:<YOUR_ORG>/mergeecho.git /opt/mergeecho
-# 或 HTTPS：
-# git clone https://github.com/<YOUR_ORG>/mergeecho.git /opt/mergeecho
+# 公开仓库可用 HTTPS；私有仓库请用 SSH deploy key，或先在本机 clone 再 chown
+git clone https://github.com/<YOUR_ORG>/mergeecho.git /opt/mergeecho
+# 私有仓库示例：
+# git clone git@github.com:<YOUR_ORG>/mergeecho.git /opt/mergeecho
+
+# 说明：自动 Deploy 时会用 Actions 的 GITHUB_TOKEN 做 git fetch，
+# 不要求 VPS 上长期保存 HTTPS 密码。首次 clone 仍需你有一次可读仓库的权限。
 
 cd /opt/mergeecho
 cp .env.production.example .env.production

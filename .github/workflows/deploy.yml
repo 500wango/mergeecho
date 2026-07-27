@@ -29,6 +29,9 @@ concurrency:
   group: production-deploy
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     name: Deploy to VPS
@@ -60,6 +63,9 @@ jobs:
           echo "Deploy target: ${SHA}"
 
       - name: Update repository and redeploy containers
+        env:
+          # Self-hosted jobs cannot prompt for HTTPS credentials; use the job token.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
@@ -74,11 +80,22 @@ jobs:
             echo "ERROR: missing ${APP_DIR}/${ENV_FILE}"
             exit 1
           fi
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "ERROR: GITHUB_TOKEN is empty"
+            exit 1
+          fi
 
           cd "${APP_DIR}"
 
-          echo "==> Fetching latest from origin"
-          git remote get-url origin >/dev/null
+          REPO_SLUG="${{ github.repository }}"
+          CLEAN_ORIGIN="https://github.com/${REPO_SLUG}.git"
+          AUTH_ORIGIN="https://x-access-token:${GH_TOKEN}@github.com/${REPO_SLUG}.git"
+
+          echo "==> Fetching latest from origin (authenticated)"
+          git remote set-url origin "${AUTH_ORIGIN}"
+          # Always restore a non-token remote, even if fetch/checkout fails.
+          trap 'git remote set-url origin "${CLEAN_ORIGIN}"' EXIT
+
           git fetch --prune origin
 
           TARGET="${{ steps.meta.outputs.sha }}"
