@@ -47,6 +47,10 @@ jobs:
       ENV_FILE: .env.production
       AUTH_GITHUB_ID: ${{ secrets.AUTH_GITHUB_ID }}
       AUTH_GITHUB_SECRET: ${{ secrets.AUTH_GITHUB_SECRET }}
+      GITHUB_APP_ID: ${{ secrets.MERGEECHO_GITHUB_APP_ID }}
+      GITHUB_APP_SLUG: ${{ secrets.MERGEECHO_GITHUB_APP_SLUG }}
+      GITHUB_APP_PRIVATE_KEY: ${{ secrets.MERGEECHO_GITHUB_APP_PRIVATE_KEY }}
+      GITHUB_WEBHOOK_SECRET: ${{ secrets.MERGEECHO_GITHUB_WEBHOOK_SECRET }}
 
     steps:
       - name: Resolve deploy SHA
@@ -88,6 +92,11 @@ jobs:
           fi
           if [ -z "${AUTH_GITHUB_ID}" ] || [ -z "${AUTH_GITHUB_SECRET}" ]; then
             echo "ERROR: AUTH_GITHUB_ID and AUTH_GITHUB_SECRET must be configured as repository secrets"
+            exit 1
+          fi
+          if [ -z "${GITHUB_APP_ID}" ] || [ -z "${GITHUB_APP_SLUG}" ] || \
+             [ -z "${GITHUB_APP_PRIVATE_KEY}" ] || [ -z "${GITHUB_WEBHOOK_SECRET}" ]; then
+            echo "ERROR: GitHub App credentials must be configured as MERGEECHO_GITHUB_* repository secrets"
             exit 1
           fi
 
@@ -153,7 +162,10 @@ jobs:
 
           set_env_value AUTH_GITHUB_ID "${AUTH_GITHUB_ID}" "${ENV_FILE}"
           set_env_value AUTH_GITHUB_SECRET "${AUTH_GITHUB_SECRET}" "${ENV_FILE}"
-          echo "==> GitHub OAuth credentials configured (id length ${#AUTH_GITHUB_ID}, secret length ${#AUTH_GITHUB_SECRET})"
+          set_env_value GITHUB_APP_ID "${GITHUB_APP_ID}" "${ENV_FILE}"
+          set_env_value GITHUB_APP_SLUG "${GITHUB_APP_SLUG}" "${ENV_FILE}"
+          set_env_value GITHUB_WEBHOOK_SECRET "${GITHUB_WEBHOOK_SECRET}" "${ENV_FILE}"
+          echo "==> GitHub OAuth and App credentials configured"
 
           echo "==> Building and starting stack"
           docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" up --build -d --remove-orphans
