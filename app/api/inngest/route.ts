@@ -1,7 +1,13 @@
 import { serve } from "inngest/next";
 import { inngest } from "@/lib/inngest";
 import { prisma } from "@/lib/prisma";
-import { getInstallationOctokit, fetchPullRequestData, createDiffSummary, createCommitSummary } from "@/lib/github";
+import {
+  getInstallationOctokit,
+  fetchCommitData,
+  fetchPullRequestData,
+  createDiffSummary,
+  createCommitSummary,
+} from "@/lib/github";
 import { generateCandidatesForSourceEvent } from "@/lib/ai";
 import { Prisma } from "@/app/generated/prisma/client";
 import { captureError } from "@/lib/monitor";
@@ -30,6 +36,16 @@ type MergedPREventData = {
   retryKey: string;
 };
 
+type DirectCommitEventData = {
+  sourceEventId: string;
+  projectId: string;
+  repoFullName: string;
+  commitSha: string;
+  branch: string;
+  installationId: number;
+  retryKey: string;
+};
+
 type RepositoryConnectedEventData = {
   integrationId: string;
   projectId: string;
@@ -44,6 +60,11 @@ type InngestStep = {
 
 type MergedPRContext = {
   event: { data: MergedPREventData };
+  step: InngestStep;
+};
+
+type DirectCommitContext = {
+  event: { data: DirectCommitEventData };
   step: InngestStep;
 };
 
@@ -62,7 +83,7 @@ export const { GET, POST, PUT } = serve({
     inngest.createFunction(
       {
         id: "backfill-connected-repository",
-        name: "Backfill Recent Merged PRs After Repository Connection",
+        name: "Backfill Recent Repository Changes After Connection",
         triggers: [{ event: "github/repository.connected" }],
         retries: 2,
         idempotency: "event.data.scanKey",
@@ -82,6 +103,8 @@ export const { GET, POST, PUT } = serve({
               githubInstallationId: true,
               repoFullName: true,
               isActive: true,
+              sourceMode: true,
+              watchedBranches: true,
             },
           })
         ));
@@ -148,6 +171,7 @@ export const { GET, POST, PUT } = serve({
                 projectId,
                 repoFullName,
                 githubInstallationId: String(installationId),
+                sourceMode: "PR_MERGES",
                 isActive: true,
               },
             });
@@ -212,6 +236,7 @@ export const { GET, POST, PUT } = serve({
                 projectId,
                 repoFullName,
                 githubInstallationId: String(installationId),
+                sourceMode: "PR_MERGES",
                 isActive: true,
               },
               select: { ignoreRules: true },
@@ -370,6 +395,162 @@ export const { GET, POST, PUT } = serve({
           throw error;
         }
       }
+    ),
+
+    // Process a direct commit pushed to a watched branch. It deliberately uses
+    // the same evidence, AI quota, and release-draft flow as merged PRs.
+    inngest.createFunction(
+      {
+        id: "process-direct-commit",
+        name: "Process Direct Commit and create SourceEvidence",
+        triggers: [{ event: "github/commit.pushed" }],
+        retries: 3,
+        idempotency: "event.data.retryKey",
+      },
+      async (ctx: DirectCommitContext) => {
+        const { event, step } = ctx;
+        const { sourceEventId, projectId, repoFullName, commitSha, branch, installationId } = event.data;
+
+        try {
+          await step.run("mark-processing", () => prisma.sourceEvent.update({
+            where: { id: sourceEventId },
+            data: {
+              processingStatus: "PROCESSING",
+              processingAttempts: { increment: 1 },
+              processingStartedAt: new Date(),
+              lastError: null,
+              processedAt: null,
+            },
+          }));
+
+          const filterResult = await step.run("apply-filters", async () => {
+            const integration = await prisma.repositoryIntegration.findFirst({
+              where: {
+                projectId,
+                repoFullName,
+                githubInstallationId: String(installationId),
+                sourceMode: "DIRECT_COMMITS",
+                isActive: true,
+              },
+            });
+            if (!integration) return { shouldProcess: false, reason: "repository is no longer configured for direct commits" };
+            if (integration.watchedBranches.length > 0 && !integration.watchedBranches.includes(branch)) {
+              return { shouldProcess: false, reason: `branch ${branch} is not watched` };
+            }
+            const sourceEvent = await prisma.sourceEvent.findUnique({ where: { id: sourceEventId }, select: { payload: true } });
+            const payload = sourceEvent?.payload as { commit?: { message?: string }; sender?: { login?: string } } | undefined;
+            const ignoreReason = getRepositoryIgnoreReason(getRepositoryIgnoreRules(integration.ignoreRules), {
+              title: payload?.commit?.message,
+              author: payload?.sender?.login,
+            });
+            return ignoreReason ? { shouldProcess: false, reason: ignoreReason } : { shouldProcess: true, reason: null };
+          });
+
+          if (!filterResult.shouldProcess) {
+            await step.run("mark-ignored", () => prisma.sourceEvent.update({
+              where: { id: sourceEventId },
+              data: { processingStatus: "IGNORED", lastError: filterResult.reason, processedAt: new Date() },
+            }));
+            await step.run("refresh-backfill-after-ignore", () => refreshBackfillRunForSourceEvent(sourceEventId));
+            return { success: true, ignored: filterResult.reason };
+          }
+
+          const commitData = await step.run("fetch-commit-data", async () => {
+            const octokit = await getInstallationOctokit(installationId);
+            const [owner, repo] = repoFullName.split("/");
+            return fetchCommitData(octokit, owner, repo, commitSha, branch);
+          });
+
+          const contentIgnoreReason = await step.run("apply-content-filters", async () => {
+            const integration = await prisma.repositoryIntegration.findFirst({
+              where: { projectId, repoFullName, githubInstallationId: String(installationId), sourceMode: "DIRECT_COMMITS", isActive: true },
+              select: { ignoreRules: true },
+            });
+            if (!integration) return "repository is no longer configured for direct commits";
+            return getRepositoryIgnoreReason(getRepositoryIgnoreRules(integration.ignoreRules), {
+              title: commitData.message,
+              body: commitData.body,
+              author: commitData.author,
+              files: commitData.files.map((file) => file.filename),
+            });
+          });
+          if (contentIgnoreReason) {
+            await step.run("mark-content-ignored", () => prisma.sourceEvent.update({
+              where: { id: sourceEventId },
+              data: { processingStatus: "IGNORED", lastError: contentIgnoreReason, processedAt: new Date() },
+            }));
+            await step.run("refresh-backfill-after-content-ignore", () => refreshBackfillRunForSourceEvent(sourceEventId));
+            return { success: true, ignored: contentIgnoreReason };
+          }
+
+          const evidenceRecords = await step.run("create-evidence", () => prisma.$transaction(async (tx) => {
+            const existing = await tx.sourceEvidence.findMany({
+              where: { sourceEventId },
+              select: { id: true, evidenceType: true, title: true },
+            });
+            if (existing.length === 2) {
+              return existing.map((evidence) => ({ id: evidence.id, type: evidence.evidenceType, title: evidence.title || evidence.evidenceType }));
+            }
+            if (existing.length > 0) await tx.sourceEvidence.deleteMany({ where: { sourceEventId } });
+            const commitEvidence = await tx.sourceEvidence.create({
+              data: {
+                sourceEventId,
+                evidenceType: "COMMIT",
+                githubUrl: commitData.htmlUrl,
+                title: commitData.message,
+                bodySnippet: commitData.body?.slice(0, 500) || null,
+                metadata: { sha: commitData.sha, author: commitData.author, committedAt: commitData.committedAt, branch } as Prisma.InputJsonValue,
+              },
+            });
+            const diffText = createDiffSummary(commitData.files);
+            const diffEvidence = await tx.sourceEvidence.create({
+              data: {
+                sourceEventId,
+                evidenceType: "DIFF_SUMMARY",
+                title: `Changed ${commitData.files.length} files`,
+                bodySnippet: diffText.slice(0, 800),
+                metadata: { totalFiles: commitData.files.length, summary: diffText } as Prisma.InputJsonValue,
+              },
+            });
+            return [
+              { id: commitEvidence.id, type: "COMMIT", title: commitEvidence.title || commitData.sha.slice(0, 7) },
+              { id: diffEvidence.id, type: "DIFF_SUMMARY", title: diffEvidence.title || "Diff summary" },
+            ];
+          }));
+
+          const aiResult = await step.run("generate-ai-candidates", () => generateCandidatesForSourceEvent({
+            projectId,
+            sourceEventId,
+            evidenceIds: evidenceRecords.map((evidence) => evidence.id),
+            evidenceReferences: evidenceRecords,
+            prData: {
+              ...commitData,
+              title: commitData.message,
+              commitsSummary: createCommitSummary(commitData.commits),
+              diffSummary: createDiffSummary(commitData.files),
+            },
+          }));
+          const automaticDraft = await step.run("aggregate-release-draft", () => aggregateCandidatesIntoAutomaticDraft({
+            projectId,
+            candidateIds: aiResult.candidates.map((candidate) => candidate.id),
+          }));
+          await step.run("mark-processed", () => prisma.sourceEvent.update({
+            where: { id: sourceEventId },
+            data: { processingStatus: "COMPLETED", processedAt: new Date(), lastError: null },
+          }));
+          await step.run("refresh-backfill-after-completion", () => refreshBackfillRunForSourceEvent(sourceEventId));
+          return { success: true, sourceEventId, evidenceCount: evidenceRecords.length, candidatesCreated: aiResult.candidates.length, automaticDraft };
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Unknown event processing error";
+          await prisma.sourceEvent.updateMany({
+            where: { id: sourceEventId },
+            data: { processingStatus: "FAILED", lastError: message.slice(0, 2_000) },
+          });
+          await refreshBackfillRunForSourceEvent(sourceEventId);
+          captureError(error instanceof Error ? error : new Error(message), { sourceEventId, projectId, commitSha });
+          throw error;
+        }
+      },
     ),
 
     // Every five minutes, publish release batches whose scheduled time has

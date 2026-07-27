@@ -435,11 +435,12 @@ michael/mergeecho-demo
 
 仓库连接后，点击每个仓库下的 `Configure filters and rules` 可以设置：
 
+- 来源：已合并 PR 或直接提交到监控分支；
 - 要监听的分支；
 - 必须具备的 PR 标签；
 - PR 标题或描述中包含时应忽略的关键词。
 
-这些规则会在合并后的 PR 进入 AI 生成流程前执行。
+这些规则会在所选来源的变更进入 AI 生成流程前执行。选择“直接提交到分支”后，需要在 GitHub App 设置中订阅 `Push` 事件。
 
 仓库名必须使用 `owner/repository` 格式，不能填写完整 URL。
 
@@ -447,10 +448,10 @@ michael/mergeecho-demo
 
 在已连接的 GitHub 仓库中：
 
-1. 新建一个分支。
-2. 修改文件并提交。
-3. 创建 Pull Request。
-4. 合并 Pull Request。
+按仓库来源模式测试：
+
+1. 已合并 PR：新建分支、修改并提交、创建 Pull Request，然后合并。
+2. 直接提交：向监控分支（例如 `main`）直接推送一次提交。
 
 测试 PR 可以使用：
 
@@ -465,7 +466,7 @@ Users can now export their project data as CSV.
 合并后，流程是：
 
 ```text
-GitHub Webhook
+GitHub Webhook（Pull request 或 Push）
 → /api/webhook/github
 → Inngest
 → 读取 PR、commits 和文件变更

@@ -10,7 +10,7 @@ This document explains how to create and configure the GitHub App required for M
 
    - **GitHub App name**: `MergeEcho` (or your preferred name, must be unique)
    - **Homepage URL**: `https://mergeecho.com` (or your local `http://localhost:3000` during development)
-   - **Description**: AI-powered release notes from merged PRs
+   - **Description**: AI-powered release notes from merged pull requests or direct branch commits
 
    - **Setup URL**: `https://your-domain.com/api/github/callback`
      - GitHub uses this URL to return to MergeEcho after an installation or repository selection.
@@ -35,7 +35,8 @@ This document explains how to create and configure the GitHub App required for M
    - (none needed for basic flow)
 
 6. **Subscribe to events**:
-   - **Pull request** (we only care about `closed` action + `merged: true`)
+   - **Pull request** (for repositories using merged pull requests)
+   - **Push** (required for repositories using direct commits to a watched branch)
 
 7. **Where can this app be installed?**
    - Only on this account (for personal testing)
@@ -113,7 +114,7 @@ Then set the Webhook URL in the GitHub App settings to the public tunnel URL.
 
 - The GitHub App uses **Installation Access Tokens**, not user tokens.
 - We only request **Read** permissions (least privilege).
-- We only subscribe to merged PR events.
+- We subscribe to pull request and push events. Each repository chooses one source mode: merged PRs or direct branch commits.
 - All processing is asynchronous via Inngest after quick webhook ack.
 
 ## 7. Next Steps After Setup
@@ -121,6 +122,6 @@ Then set the Webhook URL in the GitHub App settings to the public tunnel URL.
 1. Set the env vars
 2. Implement installation UI in the dashboard (Sprint 1)
 3. Connect repositories to a Project
-4. Merge a PR in a watched repo → see SourceEvent appear
+4. Merge a PR or push a direct commit to a watched branch → see SourceEvent appear
 
 See `MergeEcho_DevPlan.md` Sprint 1 for full acceptance criteria.

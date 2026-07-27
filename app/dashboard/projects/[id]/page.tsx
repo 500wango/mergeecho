@@ -130,6 +130,7 @@ export default async function ProjectPage({
         eventType: true,
         repoFullName: true,
         pullNumber: true,
+        commitSha: true,
         processingStatus: true,
         processingAttempts: true,
         lastError: true,
@@ -661,11 +662,11 @@ export default async function ProjectPage({
                               {getEventStatusLabel(event.processingStatus, p)}
                             </span>
                             <span className="font-mono text-sm text-white/80">
-                              {event.repoFullName || p.unknownRepo}{event.pullNumber ? ` · PR #${event.pullNumber}` : ""}
+                              {event.repoFullName || p.unknownRepo}{event.pullNumber ? ` · PR #${event.pullNumber}` : event.commitSha ? ` · ${p.directCommit} ${event.commitSha.slice(0, 7)}` : ""}
                             </span>
                           </div>
                           <p className="mt-1 text-xs text-white/50">
-                            {event.eventType === "WEBHOOK" ? p.githubWebhook : p.compensationScan} · {formatEventDate(event.createdAt, dateLocale)} · {p.attempt} {event.processingAttempts || 0}
+                            {event.eventType === "WEBHOOK" ? p.githubWebhook : event.eventType === "COMMIT" ? p.directCommit : p.compensationScan} · {formatEventDate(event.createdAt, dateLocale)} · {p.attempt} {event.processingAttempts || 0}
                           </p>
                           {event.lastError && (
                             <p className={`mt-2 max-w-2xl text-xs ${event.processingStatus === "FAILED" ? "text-red-300" : "text-amber-300"}`}>
@@ -1079,6 +1080,7 @@ export default async function ProjectPage({
                       <div className="font-medium font-mono">{integration.repoFullName}</div>
                       <div className="text-xs text-white/50 mt-0.5">
                         {p.watchingLabel} {integration.watchedBranches.join(", ")} 
+                        {` • ${p.sourceMode} ${integration.sourceMode === "DIRECT_COMMITS" ? p.sourceModeCommit : p.sourceModePr}`}
                         {integration.labelFilters.length > 0 && ` • ${p.labels} ${integration.labelFilters.join(", ")}`}
                       </div>
                       {getRepositoryIgnoreRules(integration.ignoreRules).ignoredKeywords.length > 0 && (
@@ -1100,6 +1102,18 @@ export default async function ProjectPage({
                         <details className="mt-4 max-w-2xl">
                           <summary className="cursor-pointer text-xs text-emerald-400 hover:text-emerald-300">{p.configureFilters}</summary>
                           <form action={updateRepositorySettings.bind(null, id, integration.id)} className="mt-3 grid gap-3 rounded-xl border border-white/10 bg-black/20 p-4">
+                            <label className="grid gap-1 text-xs text-white/60">
+                              {p.sourceMode}
+                              <select
+                                name="sourceMode"
+                                defaultValue={integration.sourceMode}
+                                className="rounded-lg border border-white/15 bg-black px-3 py-2 text-sm text-white focus:border-white/40 focus:outline-none"
+                              >
+                                <option value="PR_MERGES">{p.sourceModePr}</option>
+                                <option value="DIRECT_COMMITS">{p.sourceModeCommit}</option>
+                              </select>
+                              <span className="text-[11px] text-white/40">{p.sourceModeHint}</span>
+                            </label>
                             <label className="grid gap-1 text-xs text-white/60">
                               {p.watchedBranches} <span className="text-white/35">{p.commaSeparated}</span>
                               <input
@@ -1181,7 +1195,7 @@ export default async function ProjectPage({
                 <p className="mt-1 text-xs text-white/60">{p.addRepositoriesDesc}</p>
 
                 {selectableRepositories.length > 0 ? (
-                  <form action={connectRepositoryFromSelection.bind(null, id)} className="mt-4 flex flex-col gap-3 sm:flex-row">
+                  <form action={connectRepositoryFromSelection.bind(null, id)} className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
                     <select
                       name="repository"
                       defaultValue=""
@@ -1194,6 +1208,10 @@ export default async function ProjectPage({
                           {repository.fullName}{repository.isPrivate ? ` · ${p.private}` : ""}
                         </option>
                       ))}
+                    </select>
+                    <select name="sourceMode" defaultValue="PR_MERGES" className="rounded-xl border border-white/15 bg-black px-4 py-2.5 text-sm focus:border-white/40 focus:outline-none">
+                      <option value="PR_MERGES">{p.sourceModePr}</option>
+                      <option value="DIRECT_COMMITS">{p.sourceModeCommit}</option>
                     </select>
                     <button type="submit" className="rounded-xl bg-white px-6 py-2.5 text-sm font-medium text-black hover:bg-zinc-200">
                       {p.connectSelected}
@@ -1219,6 +1237,10 @@ export default async function ProjectPage({
                       className="min-w-0 rounded-xl border border-white/15 bg-black px-4 py-2 text-sm font-mono focus:outline-none focus:border-white/40" 
                       required 
                     />
+                    <select name="sourceMode" defaultValue="PR_MERGES" className="rounded-xl border border-white/15 bg-black px-4 py-2 text-sm focus:border-white/40 focus:outline-none sm:col-span-2">
+                      <option value="PR_MERGES">{p.sourceModePr}</option>
+                      <option value="DIRECT_COMMITS">{p.sourceModeCommit}</option>
+                    </select>
                     <button type="submit" className="rounded-xl border border-white/20 px-6 py-2 text-sm hover:bg-white/5">
                       {p.connect}
                     </button>

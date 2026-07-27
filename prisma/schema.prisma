@@ -73,6 +73,12 @@ enum CandidateFeedbackStatus {
 enum SourceEventType {
   WEBHOOK
   SCAN
+  COMMIT
+}
+
+enum RepositorySourceMode {
+  PR_MERGES
+  DIRECT_COMMITS
 }
 
 enum SourceEventStatus {
@@ -242,6 +248,7 @@ model RepositoryIntegration {
   watchedBranches       String[] @map("watched_branches") // e.g. ["main", "master"]
   labelFilters          String[] @map("label_filters")
   ignoreRules           Json?    @map("ignore_rules")     // JSON object for rules
+  sourceMode            RepositorySourceMode @default(PR_MERGES) @map("source_mode")
 
   isActive              Boolean  @default(true) @map("is_active")
 
@@ -264,6 +271,7 @@ model SourceEvent {
   repoFullName          String?           @map("repo_full_name")
   githubInstallationId  String?           @map("github_installation_id")
   pullNumber            Int?              @map("pull_number")
+  commitSha             String?           @map("commit_sha")
   backfillRunId         String?           @map("backfill_run_id")
 
   payload               Json
@@ -282,6 +290,7 @@ model SourceEvent {
 
   @@index([projectId, processingStatus, createdAt])
   @@index([backfillRunId, processingStatus])
+  @@index([projectId, commitSha])
   @@map("source_events")
 }
 

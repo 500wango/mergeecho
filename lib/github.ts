@@ -122,6 +122,24 @@ export interface PRData {
   }>;
 }
 
+export interface CommitData {
+  sha: string;
+  message: string;
+  body: string | null;
+  htmlUrl: string;
+  branch: string;
+  committedAt: string | null;
+  author: string;
+  labels: string[];
+  commits: Array<{
+    sha: string;
+    message: string;
+    author: string;
+  }>;
+  files: PRData["files"];
+  linkedIssues: PRData["linkedIssues"];
+}
+
 export async function fetchPullRequestData(
   octokit: Awaited<ReturnType<typeof getInstallationOctokit>>,
   owner: string,
@@ -194,6 +212,39 @@ export async function fetchPullRequestData(
   };
 }
 
+/** Fetches one direct commit with its changed files for the release pipeline. */
+export async function fetchCommitData(
+  octokit: Awaited<ReturnType<typeof getInstallationOctokit>>,
+  owner: string,
+  repo: string,
+  ref: string,
+  branch: string,
+): Promise<CommitData> {
+  const { data: commit } = await octokit.rest.repos.getCommit({ owner, repo, ref });
+  const [message, ...bodyLines] = commit.commit.message.split("\n");
+  const author = commit.author?.login || commit.commit.author?.name || "unknown";
+
+  return {
+    sha: commit.sha,
+    message: message || commit.sha.slice(0, 7),
+    body: bodyLines.join("\n").trim() || null,
+    htmlUrl: commit.html_url,
+    branch,
+    committedAt: commit.commit.author?.date || null,
+    author,
+    labels: [],
+    commits: [{ sha: commit.sha, message: commit.commit.message, author }],
+    files: (commit.files || []).map((file) => ({
+      filename: file.filename,
+      status: file.status,
+      additions: file.additions,
+      deletions: file.deletions,
+      patch: file.patch,
+    })),
+    linkedIssues: [],
+  };
+}
+
 // Create a short diff summary (avoid sending huge diffs to LLM)
 export function createDiffSummary(files: PRData["files"], maxFiles = 15): string {
   if (files.length === 0) return "No file changes.";
@@ -257,4 +308,36 @@ export async function scanMissedMergedPRs(
   }
 
   return missed;
+}
+
+/** Lists recent commits from one branch, excluding already-recorded SHAs. */
+export async function scanRecentCommits(
+  octokit: Awaited<ReturnType<typeof getInstallationOctokit>>,
+  owner: string,
+  repo: string,
+  branch: string,
+  since: Date,
+  existingCommitShas: string[],
+  maxResults?: number,
+): Promise<CommitData[]> {
+  const { data: commits } = await octokit.rest.repos.listCommits({
+    owner,
+    repo,
+    sha: branch,
+    since: since.toISOString(),
+    per_page: 100,
+  });
+  const existing = new Set(existingCommitShas);
+  const recent: CommitData[] = [];
+
+  // GitHub returns newest first. Select the newest requested commits, then
+  // reverse that small set so the pipeline processes them chronologically.
+  const selected = commits
+    .filter((commit) => !existing.has(commit.sha))
+    .slice(0, maxResults);
+  for (const commit of selected.reverse()) {
+    recent.push(await fetchCommitData(octokit, owner, repo, commit.sha, branch));
+  }
+
+  return recent;
 }

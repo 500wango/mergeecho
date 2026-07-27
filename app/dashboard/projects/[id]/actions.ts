@@ -35,6 +35,7 @@ const ProjectSettingsSchema = z.object({
 })
 
 const RepositorySettingsSchema = z.object({
+  sourceMode: z.enum(["PR_MERGES", "DIRECT_COMMITS"]),
   watchedBranches: z.string().trim().max(500),
   labelFilters: z.string().trim().max(500),
   ignoredKeywords: z.string().trim().max(500),
@@ -61,7 +62,12 @@ function revalidateProject(projectId: string) {
   revalidatePath(`/dashboard/projects/${projectId}/settings`)
 }
 
-export async function connectRepository(projectId: string, repoFullName: string, selectedInstallationId?: string) {
+export async function connectRepository(
+  projectId: string,
+  repoFullName: string,
+  selectedInstallationId?: string,
+  sourceMode: "PR_MERGES" | "DIRECT_COMMITS" = "PR_MERGES",
+) {
   const session = await auth()
   if (!session?.user?.id) throw new Error("Not authenticated")
 
@@ -100,11 +106,13 @@ export async function connectRepository(projectId: string, repoFullName: string,
       watchedBranches: repository.defaultBranch ? [repository.defaultBranch] : ["main", "master"],
       labelFilters: [],
       ignoreRules: { ignoredKeywords: [] },
+      sourceMode,
       isActive: true,
     },
     update: {
       githubInstallationId: installationId,
       githubRepoId: repository.id,
+      sourceMode,
       isActive: true,
     },
   })
@@ -155,14 +163,16 @@ export async function connectRepositoryFromSelection(projectId: string, formData
 
   const installationId = selection.slice(0, separator)
   const repoFullName = selection.slice(separator + 2)
-  const { backfill } = await connectRepository(projectId, repoFullName, installationId)
+  const sourceMode = formData.get("sourceMode") === "DIRECT_COMMITS" ? "DIRECT_COMMITS" : "PR_MERGES"
+  const { backfill } = await connectRepository(projectId, repoFullName, installationId, sourceMode)
   redirect(`/dashboard/projects/${projectId}?backfill=${backfill}`)
 }
 
 export async function connectRepositoryManually(projectId: string, formData: FormData) {
   const repoFullName = String(formData.get("repoFullName") || "").trim()
   const installationId = String(formData.get("installationId") || "").trim() || undefined
-  const { backfill } = await connectRepository(projectId, repoFullName, installationId)
+  const sourceMode = formData.get("sourceMode") === "DIRECT_COMMITS" ? "DIRECT_COMMITS" : "PR_MERGES"
+  const { backfill } = await connectRepository(projectId, repoFullName, installationId, sourceMode)
   redirect(`/dashboard/projects/${projectId}?backfill=${backfill}`)
 }
 
@@ -214,6 +224,7 @@ export async function updateRepositorySettings(projectId: string, integrationId:
 
   await requireProjectAccess(projectId, session.user.id, { write: true })
   const parsed = RepositorySettingsSchema.safeParse({
+    sourceMode: formData.get("sourceMode"),
     watchedBranches: formData.get("watchedBranches"),
     labelFilters: formData.get("labelFilters"),
     ignoredKeywords: formData.get("ignoredKeywords"),
@@ -232,9 +243,10 @@ export async function updateRepositorySettings(projectId: string, integrationId:
   if (!integration || !integration.isActive) throw new Error("Repository integration not found")
   const existingIgnoreRules = getRepositoryIgnoreRules(integration.ignoreRules)
 
-  await prisma.repositoryIntegration.update({
+  const updatedIntegration = await prisma.repositoryIntegration.update({
     where: { id: integrationId },
     data: {
+      sourceMode: parsed.data.sourceMode,
       watchedBranches,
       labelFilters: listFromInput(parsed.data.labelFilters),
       ignoreRules: {
@@ -246,6 +258,33 @@ export async function updateRepositorySettings(projectId: string, integrationId:
       },
     },
   })
+
+  if (integration.sourceMode !== "DIRECT_COMMITS" && updatedIntegration.sourceMode === "DIRECT_COMMITS") {
+    const project = await prisma.project.findUnique({ where: { id: projectId }, select: { workspaceId: true } })
+    const subscription = project ? await prisma.subscription.findUnique({ where: { workspaceId: project.workspaceId } }) : null
+    const maxChanges = getInitialBackfillLimit(subscription ? getUsageStatus(subscription).remaining : undefined)
+    if (maxChanges > 0) {
+      const run = await prisma.backfillRun.create({
+        data: { projectId, integrationId, requestedLimit: maxChanges },
+      })
+      try {
+        await inngest.send({
+          id: `repository-direct-commits:${run.id}`,
+          name: "github/repository.connected",
+          data: {
+            integrationId,
+            projectId,
+            maxPullRequests: maxChanges,
+            scanKey: `direct-commit-backfill:${run.id}`,
+            backfillRunId: run.id,
+          },
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Could not queue the direct commit scan"
+        await markBackfillRunFailed(run.id, message)
+      }
+    }
+  }
 
   await prisma.userActionLog.create({
     data: {
@@ -345,6 +384,8 @@ export async function retrySourceEvent(projectId: string, sourceEventId: string)
       repoFullName: true,
       githubInstallationId: true,
       pullNumber: true,
+      commitSha: true,
+      payload: true,
     },
   })
 
@@ -352,7 +393,7 @@ export async function retrySourceEvent(projectId: string, sourceEventId: string)
   if (sourceEvent.processingStatus !== "FAILED") {
     throw new Error("Only failed events can be retried manually")
   }
-  if (!sourceEvent.repoFullName || !sourceEvent.githubInstallationId || !sourceEvent.pullNumber) {
+  if (!sourceEvent.repoFullName || !sourceEvent.githubInstallationId || (!sourceEvent.pullNumber && !sourceEvent.commitSha)) {
     throw new Error("This event is missing GitHub retry information")
   }
 
@@ -373,18 +414,35 @@ export async function retrySourceEvent(projectId: string, sourceEventId: string)
   ])
   await refreshBackfillRunForSourceEvent(sourceEventId)
 
-  await inngest.send({
-    id: `github-pr-manual-retry:${sourceEventId}:${Date.now()}`,
-    name: "github/pr.merged",
-    data: {
-      sourceEventId,
-      projectId,
-      repoFullName: sourceEvent.repoFullName,
-      pullNumber: sourceEvent.pullNumber,
-      installationId: Number(sourceEvent.githubInstallationId),
-      retryKey: `manual:${sourceEventId}:${Date.now()}`,
-    },
-  })
+  const retryAt = Date.now()
+  if (sourceEvent.commitSha) {
+    await inngest.send({
+      id: `github-commit-manual-retry:${sourceEventId}:${retryAt}`,
+      name: "github/commit.pushed",
+      data: {
+        sourceEventId,
+        projectId,
+        repoFullName: sourceEvent.repoFullName,
+        commitSha: sourceEvent.commitSha,
+        branch: getSourceEventBranch(sourceEvent.payload),
+        installationId: Number(sourceEvent.githubInstallationId),
+        retryKey: `manual:${sourceEventId}:${retryAt}`,
+      },
+    })
+  } else {
+    await inngest.send({
+      id: `github-pr-manual-retry:${sourceEventId}:${retryAt}`,
+      name: "github/pr.merged",
+      data: {
+        sourceEventId,
+        projectId,
+        repoFullName: sourceEvent.repoFullName,
+        pullNumber: sourceEvent.pullNumber!,
+        installationId: Number(sourceEvent.githubInstallationId),
+        retryKey: `manual:${sourceEventId}:${retryAt}`,
+      },
+    })
+  }
 
   await prisma.userActionLog.create({
     data: {
@@ -414,6 +472,7 @@ export async function retryBackfillRun(projectId: string, backfillRunId: string)
           githubInstallationId: true,
           repoFullName: true,
           isActive: true,
+          sourceMode: true,
         },
       },
     },
@@ -429,7 +488,7 @@ export async function retryBackfillRun(projectId: string, backfillRunId: string)
     where: { backfillRunId, processingStatus: "FAILED" },
     orderBy: { createdAt: "asc" },
     take: maxPullRequests,
-    select: { id: true, repoFullName: true, githubInstallationId: true, pullNumber: true },
+    select: { id: true, repoFullName: true, githubInstallationId: true, pullNumber: true, commitSha: true, payload: true },
   })
 
   if (failedEvents.length > 0) {
@@ -455,19 +514,32 @@ export async function retryBackfillRun(projectId: string, backfillRunId: string)
 
     try {
       for (const event of failedEvents) {
-        if (!event.repoFullName || !event.githubInstallationId || !event.pullNumber) {
-          throw new Error("A failed PR is missing GitHub retry information")
+        if (!event.repoFullName || !event.githubInstallationId || (!event.pullNumber && !event.commitSha)) {
+          throw new Error("A failed change is missing GitHub retry information")
         }
-        await inngest.send({
-          id: `github-pr-backfill-retry:${event.id}:${Date.now()}`,
+        const retryAt = Date.now()
+        await inngest.send(event.commitSha ? {
+          id: `github-commit-backfill-retry:${event.id}:${retryAt}`,
+          name: "github/commit.pushed",
+          data: {
+            sourceEventId: event.id,
+            projectId,
+            repoFullName: event.repoFullName,
+            commitSha: event.commitSha,
+            branch: getSourceEventBranch(event.payload),
+            installationId: Number(event.githubInstallationId),
+            retryKey: `backfill-retry:${event.id}:${retryAt}`,
+          },
+        } : {
+          id: `github-pr-backfill-retry:${event.id}:${retryAt}`,
           name: "github/pr.merged",
           data: {
             sourceEventId: event.id,
             projectId,
             repoFullName: event.repoFullName,
-            pullNumber: event.pullNumber,
+            pullNumber: event.pullNumber!,
             installationId: Number(event.githubInstallationId),
-            retryKey: `backfill-retry:${event.id}:${Date.now()}`,
+            retryKey: `backfill-retry:${event.id}:${retryAt}`,
           },
         })
       }
@@ -516,6 +588,12 @@ export async function retryBackfillRun(projectId: string, backfillRunId: string)
     },
   })
   revalidateProject(projectId)
+}
+
+function getSourceEventBranch(payload: unknown) {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return "main"
+  const ref = (payload as { ref?: unknown }).ref
+  return typeof ref === "string" && ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "main"
 }
 
 export async function createReleaseDraft(projectId: string, formData: FormData) {

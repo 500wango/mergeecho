@@ -1,11 +1,17 @@
 import { Prisma, type RepositoryIntegration } from "@/app/generated/prisma/client";
-import { getInstallationOctokit, scanMissedMergedPRs, type PRData } from "@/lib/github";
+import {
+  getInstallationOctokit,
+  scanMissedMergedPRs,
+  scanRecentCommits,
+  type CommitData,
+  type PRData,
+} from "@/lib/github";
 import { inngest } from "@/lib/inngest";
 import { prisma } from "@/lib/prisma";
 
 type ScannableIntegration = Pick<
   RepositoryIntegration,
-  "id" | "projectId" | "githubInstallationId" | "repoFullName" | "isActive"
+  "id" | "projectId" | "githubInstallationId" | "repoFullName" | "isActive" | "sourceMode" | "watchedBranches"
 >;
 
 export type CompensationScanResult = {
@@ -16,14 +22,13 @@ export type CompensationScanResult = {
 };
 
 /**
- * Queues any merged PRs missed by webhooks. Every scan event gets a stable
- * idempotency key, so a cron run and a manual retry cannot queue the same PR
- * twice.
+ * Queues source changes missed by webhooks. Every scan event gets a stable
+ * idempotency key, so a cron run and a manual retry cannot queue it twice.
  */
 export async function queueMissedMergedPrsForIntegration(
   integration: ScannableIntegration,
   lookbackDays = 7,
-  maxPullRequests?: number,
+  maxChanges?: number,
   backfillRunId?: string,
 ): Promise<CompensationScanResult> {
   if (!integration.isActive || !integration.githubInstallationId || integration.repoFullName.startsWith("__installation_")) {
@@ -35,20 +40,31 @@ export async function queueMissedMergedPrsForIntegration(
   if (!owner || !repo || !Number.isSafeInteger(installationId)) {
     return { integrationId: integration.id, repository: integration.repoFullName, queued: 0, skipped: "repository configuration is invalid" };
   }
-  if (maxPullRequests !== undefined && maxPullRequests <= 0) {
+  if (maxChanges !== undefined && maxChanges <= 0) {
     return { integrationId: integration.id, repository: integration.repoFullName, queued: 0, skipped: "no AI generations remaining" };
   }
 
   const octokit = await getInstallationOctokit(installationId);
   const since = new Date(Date.now() - lookbackDays * 24 * 60 * 60 * 1000);
+  if (integration.sourceMode === "DIRECT_COMMITS") {
+    return queueMissedDirectCommits(
+      integration,
+      octokit,
+      owner,
+      repo,
+      installationId,
+      since,
+      maxChanges,
+      backfillRunId,
+    );
+  }
+
   const existingEvents = await prisma.sourceEvent.findMany({
     where: { projectId: integration.projectId },
     select: { payload: true },
   });
-  const existingUrls = existingEvents
-    .map((event) => getPullRequestUrl(event.payload))
-    .filter((url): url is string => Boolean(url));
-  const missed = await scanMissedMergedPRs(octokit, owner, repo, since, existingUrls, maxPullRequests);
+  const existingUrls = existingEvents.map((event) => getPullRequestUrl(event.payload)).filter((url): url is string => Boolean(url));
+  const missed = await scanMissedMergedPRs(octokit, owner, repo, since, existingUrls, maxChanges);
 
   let queued = 0;
   for (const prData of missed) {
@@ -96,6 +112,69 @@ export async function queueMissedMergedPrsForIntegration(
   return { integrationId: integration.id, repository: integration.repoFullName, queued };
 }
 
+async function queueMissedDirectCommits(
+  integration: ScannableIntegration,
+  octokit: Awaited<ReturnType<typeof getInstallationOctokit>>,
+  owner: string,
+  repo: string,
+  installationId: number,
+  since: Date,
+  maxChanges: number | undefined,
+  backfillRunId: string | undefined,
+): Promise<CompensationScanResult> {
+  const existingEvents = await prisma.sourceEvent.findMany({
+    where: { projectId: integration.projectId, commitSha: { not: null } },
+    select: { commitSha: true },
+  });
+  const existingCommitShas = existingEvents.flatMap((event) => event.commitSha ? [event.commitSha] : []);
+  const branches = integration.watchedBranches.length > 0 ? integration.watchedBranches : ["main"];
+  let queued = 0;
+
+  for (const branch of branches) {
+    const remaining = maxChanges === undefined ? undefined : Math.max(maxChanges - queued, 0);
+    if (remaining === 0) break;
+    const commits = await scanRecentCommits(octokit, owner, repo, branch, since, existingCommitShas, remaining);
+
+    for (const commitData of commits) {
+      const scanEventId = `commit-scan:${integration.id}:${commitData.sha}`;
+      try {
+        const sourceEvent = await prisma.sourceEvent.create({
+          data: {
+            projectId: integration.projectId,
+            eventType: "COMMIT",
+            githubEventId: scanEventId,
+            repoFullName: integration.repoFullName,
+            githubInstallationId: integration.githubInstallationId,
+            commitSha: commitData.sha,
+            backfillRunId,
+            payload: toCommitScanPayload(commitData, integration.repoFullName),
+          },
+          select: { id: true },
+        });
+        await inngest.send({
+          id: `compensation-commit:${sourceEvent.id}`,
+          name: "github/commit.pushed",
+          data: {
+            sourceEventId: sourceEvent.id,
+            projectId: integration.projectId,
+            repoFullName: integration.repoFullName,
+            commitSha: commitData.sha,
+            branch,
+            installationId,
+            retryKey: `scan:${sourceEvent.id}`,
+          },
+        });
+        queued++;
+      } catch (error) {
+        if (isUniqueConstraintError(error)) continue;
+        throw error;
+      }
+    }
+  }
+
+  return { integrationId: integration.id, repository: integration.repoFullName, queued };
+}
+
 export async function runCompensationScan() {
   const integrations = await prisma.repositoryIntegration.findMany({
     where: { isActive: true },
@@ -105,6 +184,8 @@ export async function runCompensationScan() {
       githubInstallationId: true,
       repoFullName: true,
       isActive: true,
+      sourceMode: true,
+      watchedBranches: true,
     },
   });
 
@@ -138,6 +219,19 @@ function toScanPayload(prData: PRData): Prisma.InputJsonValue {
       base: { ref: prData.baseRef },
       labels: prData.labels.map((name) => ({ name })),
     },
+  })) as Prisma.InputJsonValue;
+}
+
+function toCommitScanPayload(commitData: CommitData, repoFullName: string): Prisma.InputJsonValue {
+  return JSON.parse(JSON.stringify({
+    ref: `refs/heads/${commitData.branch}`,
+    commit: {
+      id: commitData.sha,
+      message: commitData.message,
+      timestamp: commitData.committedAt,
+      url: commitData.htmlUrl,
+    },
+    repository: { full_name: repoFullName },
   })) as Prisma.InputJsonValue;
 }
 
