@@ -44,7 +44,9 @@ jobs:
         with:
           node-version: 20
           cache: npm
-      - run: npm ci
+      # NODE_ENV is production to validate the release build, but linting and
+      # type checks still need the dev dependencies declared in package.json.
+      - run: npm ci --include=dev
       - run: npx prisma generate
       - run: npm run lint
       - run: npm run typecheck
