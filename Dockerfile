@@ -46,7 +46,8 @@ COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/prisma ./prisma
-COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
+# Prisma 7 custom output (schema: app/generated/prisma), not node_modules/.prisma
+COPY --from=builder /app/app/generated/prisma ./app/generated/prisma
 
 # Set permissions
 RUN chown -R nextjs:nodejs /app

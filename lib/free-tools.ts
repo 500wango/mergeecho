@@ -9,6 +9,8 @@ export type ReleaseNotesOptions = {
   audience?: ReleaseNotesAudience;
   includeAttribution?: boolean;
   title?: string;
+  /** UI/output locale for free-tool headings and group labels. */
+  locale?: "en" | "zh";
 };
 
 type CommitGroupKey =
@@ -33,18 +35,41 @@ const MAX_ITEMS_PER_GROUP = 12;
 
 const conventionalCommitPattern = /^(feat|fix|perf|refactor|docs|build|ci|chore|test|style|revert)(?:\(([^)]+)\))?(!)?:\s*(.+)$/i;
 
-const conventionalCommitGroups: Record<string, Omit<CommitGroup, "items">> = {
-  feat: { key: "features", heading: "New features" },
-  fix: { key: "fixes", heading: "Fixed" },
-  perf: { key: "improvements", heading: "Improved" },
-  refactor: { key: "changes", heading: "Changed" },
-  style: { key: "changes", heading: "Changed" },
-  docs: { key: "documentation", heading: "Documentation" },
-  build: { key: "maintenance", heading: "Maintenance" },
-  ci: { key: "maintenance", heading: "Maintenance" },
-  chore: { key: "maintenance", heading: "Maintenance" },
-  test: { key: "tests", heading: "Tests" },
-  revert: { key: "reverted", heading: "Reverted" },
+const conventionalCommitGroupKeys: Record<string, CommitGroupKey> = {
+  feat: "features",
+  fix: "fixes",
+  perf: "improvements",
+  refactor: "changes",
+  style: "changes",
+  docs: "documentation",
+  build: "maintenance",
+  ci: "maintenance",
+  chore: "maintenance",
+  test: "tests",
+  revert: "reverted",
+};
+
+const groupHeadings: Record<"en" | "zh", Record<CommitGroupKey, string>> = {
+  en: {
+    features: "New features",
+    fixes: "Fixed",
+    improvements: "Improved",
+    changes: "Changed",
+    documentation: "Documentation",
+    maintenance: "Maintenance",
+    tests: "Tests",
+    reverted: "Reverted",
+  },
+  zh: {
+    features: "新功能",
+    fixes: "修复",
+    improvements: "改进",
+    changes: "变更",
+    documentation: "文档",
+    maintenance: "维护",
+    tests: "测试",
+    reverted: "回滚",
+  },
 };
 
 const invisibleForCustomers = new Set<CommitGroupKey>(["maintenance", "tests"]);
@@ -82,8 +107,9 @@ function getFirstUsefulLine(input: string): string | null {
   return null;
 }
 
-function parseConventionalCommits(input: string): CommitGroup[] {
+function parseConventionalCommits(input: string, locale: "en" | "zh" = "en"): CommitGroup[] {
   const groups = new Map<CommitGroupKey, CommitGroup>();
+  const headings = groupHeadings[locale];
 
   for (const line of input.split("\n")) {
     const candidate = cleanItem(line);
@@ -93,16 +119,17 @@ function parseConventionalCommits(input: string): CommitGroup[] {
     if (!match) continue;
 
     const [, type, scope, breaking, subject] = match;
-    const template = conventionalCommitGroups[type.toLowerCase()];
-    if (!template) continue;
+    const key = conventionalCommitGroupKeys[type.toLowerCase()];
+    if (!key) continue;
 
-    const item = `${breaking ? "Breaking: " : ""}${scope ? `${scope}: ` : ""}${subject.trim()}`;
-    const existing = groups.get(template.key) ?? { ...template, items: [] };
+    const breakingLabel = locale === "zh" ? "破坏性变更: " : "Breaking: ";
+    const item = `${breaking ? breakingLabel : ""}${scope ? `${scope}: ` : ""}${subject.trim()}`;
+    const existing = groups.get(key) ?? { key, heading: headings[key], items: [] };
 
     if (!existing.items.includes(item) && existing.items.length < MAX_ITEMS_PER_GROUP) {
       existing.items.push(item);
     }
-    groups.set(template.key, existing);
+    groups.set(key, existing);
   }
 
   return [...groups.values()];
@@ -130,19 +157,32 @@ function extractBulletItems(input: string): string[] {
   return [...new Set([title, ...shortDescription])].slice(0, MAX_ITEMS_PER_GROUP);
 }
 
-function getHeading(tone: ReleaseNotesTone, audience: ReleaseNotesAudience): string {
+function getHeading(
+  tone: ReleaseNotesTone,
+  audience: ReleaseNotesAudience,
+  locale: "en" | "zh" = "en",
+): string {
+  if (locale === "zh") {
+    if (audience === "developer") return "开发者更新";
+    if (audience === "internal") return "发版摘要";
+    if (tone === "technical") return "变更";
+    if (tone === "plain") return "更新";
+    return "新变化";
+  }
   if (audience === "developer") return "Developer updates";
   if (audience === "internal") return "Release summary";
   if (tone === "technical") return "Changes";
-  if (tone === "friendly") return "What’s new";
+  if (tone === "friendly") return "What's new";
   if (tone === "plain") return "Updates";
-  return "What’s new";
+  return "What's new";
 }
 
-function formatOutput(output: string): string {
+function formatOutput(output: string, locale: "en" | "zh" = "en"): string {
   if (output.length <= MAX_OUTPUT_LENGTH) return output;
-
-  return `${output.slice(0, MAX_OUTPUT_LENGTH).trimEnd()}\n\n- Additional changes omitted for this free preview.`;
+  const note = locale === "zh"
+    ? "- 免费预览已省略其余变更。"
+    : "- Additional changes omitted for this free preview.";
+  return `${output.slice(0, MAX_OUTPUT_LENGTH).trimEnd()}\n\n${note}`;
 }
 
 /**
@@ -153,10 +193,11 @@ export function generateReleaseNotes(input: string, options: ReleaseNotesOptions
   const source = trimAndLimit(input, MAX_INPUT_LENGTH);
   const tone = options.tone ?? "professional";
   const audience = options.audience ?? "customer";
+  const locale = options.locale ?? "en";
   const includeAttribution = options.includeAttribution ?? true;
-  const heading = getHeading(tone, audience);
+  const heading = getHeading(tone, audience, locale);
   const title = cleanItem(options.title ?? "") ?? getFirstUsefulLine(source);
-  const conventionalGroups = parseConventionalCommits(source).filter(
+  const conventionalGroups = parseConventionalCommits(source, locale).filter(
     (group) => audience !== "customer" || !invisibleForCustomers.has(group.key),
   );
 
@@ -171,16 +212,22 @@ export function generateReleaseNotes(input: string, options: ReleaseNotesOptions
     const uniqueItems = title && !items.includes(title) ? [title, ...items] : items;
     const visibleItems = uniqueItems.slice(0, MAX_ITEMS_PER_GROUP);
 
+    const empty = locale === "zh"
+      ? "- 未找到可写成发版说明的变更。请添加 PR 标题或提交列表后再试。"
+      : "- No release-note-ready changes were found. Add a PR title or commit list and try again.";
     sections.push(visibleItems.length > 0
       ? visibleItems.map((item) => `- ${item}`).join("\n")
-      : "- No release-note-ready changes were found. Add a PR title or commit list and try again.");
+      : empty);
   }
 
   if (includeAttribution) {
-    sections.push("---\n*Generated with [MergeEcho](https://mergeecho.com) — trusted release notes from merged PRs.*");
+    const attr = locale === "zh"
+      ? "---\n*由 [MergeEcho](https://mergeecho.com) 生成 — 来自已合并 PR 的可信发版说明。*"
+      : "---\n*Generated with [MergeEcho](https://mergeecho.com) — trusted release notes from merged PRs.*";
+    sections.push(attr);
   }
 
-  return formatOutput(sections.join("\n\n"));
+  return formatOutput(sections.join("\n\n"), locale);
 }
 
 export type GitHubPullRequestReference = {

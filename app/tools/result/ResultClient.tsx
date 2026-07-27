@@ -3,9 +3,13 @@
 import { useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
+import type { Dictionary } from "@/lib/i18n"
+import { t } from "@/lib/i18n/format"
 
-function decodeOutput(value: string | null, isCurrentFormat: boolean): string {
-  if (!value) return "No output generated."
+type ResultLabels = Dictionary["result"]
+
+function decodeOutput(value: string | null, isCurrentFormat: boolean, noOutput: string): string {
+  if (!value) return noOutput
   if (isCurrentFormat) return value;
 
   try {
@@ -15,7 +19,7 @@ function decodeOutput(value: string | null, isCurrentFormat: boolean): string {
   }
 }
 
-export default function ResultClient() {
+export default function ResultClient({ labels }: { labels: ResultLabels }) {
   const searchParams = useSearchParams()
   const output = searchParams.get('output')
   const tone = searchParams.get('tone')
@@ -23,7 +27,7 @@ export default function ResultClient() {
   const source = searchParams.get('source')
   const [copied, setCopied] = useState(false)
 
-  const decoded = decodeOutput(output, Boolean(source))
+  const decoded = decodeOutput(output, Boolean(source), labels.noOutput)
 
   const handleCopy = async () => {
     try {
@@ -37,10 +41,13 @@ export default function ResultClient() {
   return (
     <>
       <p className="text-white/60 mt-1 text-sm">
-        Tone: {tone || "professional"} • Audience: {audience || "customer"}
+        {t(labels.toneAudience, {
+          tone: tone || "professional",
+          audience: audience || "customer",
+        })}
       </p>
       {source === "github-pr" ? (
-        <p className="mt-2 text-xs text-emerald-300">Source: public GitHub pull request</p>
+        <p className="mt-2 text-xs text-emerald-300">{labels.sourceGithub}</p>
       ) : null}
 
       <div className="mt-8 rounded-2xl border border-white/10 bg-zinc-900 p-8" data-testid="result-output">
@@ -53,27 +60,27 @@ export default function ResultClient() {
           data-testid="result-copy"
           className="rounded-xl border border-white/20 px-5 py-2 text-sm hover:bg-white/5"
         >
-          {copied ? "Copied" : "Copy to clipboard"}
+          {copied ? labels.copied : labels.copyClipboard}
         </button>
 
         <Link 
           href="/login" 
           className="rounded-xl border border-white/20 px-5 py-2 text-sm hover:bg-white/5"
         >
-          Connect GitHub for full automation
+          {labels.connectGithub}
         </Link>
 
         <Link 
           href="/pricing" 
           className="rounded-xl bg-emerald-500 text-black px-5 py-2 text-sm font-semibold hover:bg-emerald-400"
         >
-          Join waitlist for automated version →
+          {labels.joinWaitlist}
         </Link>
       </div>
 
       <p className="mt-4 text-xs text-white/50">
-        Free tools are great for one-offs. The real power is automatic release notes on every merge. 
-        <Link href="/pricing" className="underline hover:text-white ml-1">Get early access.</Link>
+        {labels.freeToolsNote}
+        <Link href="/pricing" className="underline hover:text-white ml-1">{labels.getEarlyAccess}</Link>
       </p>
     </>
   )

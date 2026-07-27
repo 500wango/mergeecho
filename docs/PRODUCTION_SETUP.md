@@ -205,6 +205,7 @@ See `docs/SOCIAL_POSTS.md`
 8. Update GitHub App, Stripe, Inngest dashboard with the public tunnel URL.
 9. Test: Trigger a test PR merge and confirm its candidate appears. The Inngest endpoint also runs a daily compensation scan at 02:15 UTC.
 10. Confirm Neon backups in the console; optionally schedule `scripts/backup-db.sh`. `npm run scan:compensation` remains available for on-demand reconciliation.
+11. **Optional — auto deploy on push to `main`:** install a GitHub Actions self-hosted runner on this same VPS and use `.github/workflows/deploy.yml`. Full steps: [`docs/SELF_HOSTED_DEPLOY.md`](./SELF_HOSTED_DEPLOY.md).
 
 ### Environment
 - Use `.env.production` (never commit).

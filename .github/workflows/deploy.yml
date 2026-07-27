@@ -1,0 +1,111 @@
+# Production deploy on the same VPS that runs the app (self-hosted runner).
+#
+# Prerequisites (one-time on the VPS):
+#   1. Install a GitHub Actions self-hosted runner with labels:
+#        self-hosted, linux, mergeecho-prod
+#   2. Keep a production git clone at MERGECHO_APP_DIR (default /opt/mergeecho)
+#   3. Place .env.production in that directory (never commit it)
+#   4. Ensure the runner user can run Docker Compose
+#
+# See docs/SELF_HOSTED_DEPLOY.md for full setup.
+
+name: Deploy
+
+on:
+  # After CI finishes on main (preferred path)
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  # Manual redeploy from the Actions tab
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to deploy (branch, tag, or SHA). Empty = current main."
+        required: false
+        default: ""
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to VPS
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: [self-hosted, linux, mergeecho-prod]
+    timeout-minutes: 45
+    env:
+      # Override on the runner with a systemd Environment= or .env if your clone lives elsewhere.
+      MERGECHO_APP_DIR: ${{ vars.MERGECHO_APP_DIR || '/opt/mergeecho' }}
+      COMPOSE_FILE: docker-compose.prod.yml
+      ENV_FILE: .env.production
+
+    steps:
+      - name: Resolve deploy SHA
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            SHA="${{ github.event.workflow_run.head_sha }}"
+          elif [ -n "${{ github.event.inputs.ref }}" ]; then
+            SHA="${{ github.event.inputs.ref }}"
+          else
+            SHA="origin/main"
+          fi
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "Deploy target: ${SHA}"
+
+      - name: Update repository and redeploy containers
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APP_DIR="${MERGECHO_APP_DIR}"
+          if [ ! -d "${APP_DIR}/.git" ]; then
+            echo "ERROR: ${APP_DIR} is not a git clone."
+            echo "Clone this repo there once, add .env.production, then re-run."
+            exit 1
+          fi
+          if [ ! -f "${APP_DIR}/${ENV_FILE}" ]; then
+            echo "ERROR: missing ${APP_DIR}/${ENV_FILE}"
+            exit 1
+          fi
+
+          cd "${APP_DIR}"
+
+          echo "==> Fetching latest from origin"
+          git remote get-url origin >/dev/null
+          git fetch --prune origin
+
+          TARGET="${{ steps.meta.outputs.sha }}"
+          echo "==> Checking out ${TARGET}"
+          # Resolve to a commit: CI head SHA, origin/main, branch name, tag, or raw SHA.
+          if [ "${TARGET}" = "origin/main" ]; then
+            git checkout -B main origin/main
+          elif git rev-parse --verify "${TARGET}^{commit}" >/dev/null 2>&1; then
+            git checkout -B main "${TARGET}"
+          elif git rev-parse --verify "origin/${TARGET}^{commit}" >/dev/null 2>&1; then
+            git checkout -B main "origin/${TARGET}"
+          else
+            echo "ERROR: cannot resolve ref: ${TARGET}"
+            exit 1
+          fi
+
+          # Drop local edits in the deploy clone (secrets stay in untracked .env.production).
+          git reset --hard HEAD
+          git clean -fd -e .env.production -e .env -e backups/
+
+          echo "==> Building and starting stack"
+          docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" up --build -d --remove-orphans
+
+          echo "==> Service status"
+          docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" ps -a
+
+          echo "==> Recent app logs (last 40 lines)"
+          docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" logs --tail=40 app || true
+
+          echo "==> Deploy finished at $(date -u +%Y-%m-%dT%H:%M:%SZ)"

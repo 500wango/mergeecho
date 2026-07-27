@@ -7,6 +7,7 @@ import {
   type ReleaseNotesAudience,
   type ReleaseNotesTone,
 } from "@/lib/free-tools";
+import { getLocale } from "@/lib/i18n";
 
 const allowedTones = new Set<ReleaseNotesTone>(["professional", "friendly", "technical", "plain"]);
 const allowedAudiences = new Set<ReleaseNotesAudience>(["customer", "developer", "internal"]);
@@ -43,32 +44,33 @@ function redirectToResult(output: string, tone: ReleaseNotesTone, audience: Rele
   redirect(`/tools/result?${params.toString()}`);
 }
 
-function generateFromForm(
+async function generateFromForm(
   formData: FormData,
   inputKey: string,
   source: Exclude<ToolSource, "github-pr">,
   toneKey = "tone",
   audienceKey = "audience",
   errorPath = "/tools",
-): never {
+): Promise<never> {
   const input = getText(formData, inputKey);
   if (!input) redirectWithError(errorPath, "missing-input");
 
   const tone = getTone(formData, toneKey);
   const audience = getAudience(formData, audienceKey);
-  redirectToResult(generateReleaseNotes(input, { tone, audience }), tone, audience, source);
+  const locale = await getLocale();
+  redirectToResult(generateReleaseNotes(input, { tone, audience, locale }), tone, audience, source);
 }
 
 export async function generateReleaseNotesAction(formData: FormData) {
-  generateFromForm(formData, "input", "release-notes");
+  await generateFromForm(formData, "input", "release-notes");
 }
 
 export async function generatePullRequestNotesAction(formData: FormData) {
-  generateFromForm(formData, "prInput", "pr-text", "prTone", "prAudience");
+  await generateFromForm(formData, "prInput", "pr-text", "prTone", "prAudience");
 }
 
 export async function generateConventionalChangelogAction(formData: FormData) {
-  generateFromForm(formData, "commits", "conventional-commits", "commitsTone", "commitsAudience");
+  await generateFromForm(formData, "commits", "conventional-commits", "commitsTone", "commitsAudience");
 }
 
 function asPublicPullRequest(value: unknown): PublicPullRequest | null {
@@ -139,8 +141,9 @@ export async function generateGitHubPullRequestNotesAction(formData: FormData) {
 
   const labels = pullRequest.labels.length ? `\n\nLabels: ${pullRequest.labels.join(", ")}` : "";
   const input = `${pullRequest.title}\n\n${pullRequest.body ?? ""}${labels}`;
+  const locale = await getLocale();
   redirectToResult(
-    generateReleaseNotes(input, { tone, audience, title: pullRequest.title }),
+    generateReleaseNotes(input, { tone, audience, title: pullRequest.title, locale }),
     tone,
     audience,
     "github-pr",

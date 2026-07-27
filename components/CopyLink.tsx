@@ -6,10 +6,12 @@ export default function CopyLink({
   url,
   value,
   label = 'Copy link',
+  copiedLabel = 'Copied!',
 }: {
   url?: string
   value?: string
   label?: string
+  copiedLabel?: string
 }) {
   const [copied, setCopied] = useState(false)
 
@@ -28,7 +30,7 @@ export default function CopyLink({
       className="text-xs text-white/50 hover:text-white underline decoration-white/30 hover:decoration-white"
       aria-live="polite"
     >
-      {copied ? 'Copied!' : label}
+      {copied ? copiedLabel : label}
     </button>
   )
 }

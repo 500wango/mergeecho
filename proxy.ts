@@ -1,10 +1,35 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import {
+  isLocale,
+  localeCookieName,
+  type Locale,
+} from "@/lib/i18n/config";
+import { negotiateLocale } from "@/lib/i18n/negotiate-locale";
+
+function resolveLocale(req: NextRequest): Locale {
+  const fromCookie = req.cookies.get(localeCookieName)?.value;
+  if (isLocale(fromCookie)) return fromCookie;
+  return negotiateLocale(req.headers.get("accept-language"));
+}
+
+function withLocaleCookie(res: NextResponse, locale: Locale, hadCookie: boolean) {
+  if (!hadCookie) {
+    res.cookies.set(localeCookieName, locale, {
+      path: "/",
+      maxAge: 60 * 60 * 24 * 365,
+      sameSite: "lax",
+    });
+  }
+  return res;
+}
 
 // This is an optimistic redirect only. Every page, route handler, and Server
 // Action still verifies the session and resource access on the server.
 export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
+  const hadCookie = req.cookies.has(localeCookieName);
+  const locale = resolveLocale(req);
 
   const isAuthRoute = pathname.startsWith("/login");
   const isApiAuthRoute = pathname.startsWith("/api/auth");
@@ -19,7 +44,7 @@ export function proxy(req: NextRequest) {
     pathname.startsWith("/public");
 
   if (isApiAuthRoute || isPublicRoute) {
-    return NextResponse.next();
+    return withLocaleCookie(NextResponse.next(), locale, hadCookie);
   }
 
   const hasSession =
@@ -27,18 +52,19 @@ export function proxy(req: NextRequest) {
     req.cookies.has("authjs.session-token");
 
   if (isAuthRoute) {
-    return hasSession
+    const res = hasSession
       ? NextResponse.redirect(new URL("/dashboard", req.url))
       : NextResponse.next();
+    return withLocaleCookie(res, locale, hadCookie);
   }
 
   if (!hasSession) {
     const loginUrl = new URL("/login", req.url);
     loginUrl.searchParams.set("callbackUrl", pathname);
-    return NextResponse.redirect(loginUrl);
+    return withLocaleCookie(NextResponse.redirect(loginUrl), locale, hadCookie);
   }
 
-  return NextResponse.next();
+  return withLocaleCookie(NextResponse.next(), locale, hadCookie);
 }
 
 export const config = {

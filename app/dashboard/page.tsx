@@ -9,6 +9,8 @@ import { getCapacity, getPlanEntitlements } from "@/lib/entitlements"
 import { requireWorkspaceAccess } from "@/lib/access"
 import { MemberRole } from "@/app/generated/prisma/client"
 import { GitMerge } from "lucide-react"
+import DashboardNav from "@/components/DashboardNav"
+import { getDictionary, getLocale } from "@/lib/i18n"
 
 const WorkspaceNameSchema = z.string().trim().min(2).max(80)
 const ProjectNameSchema = z.string().trim().min(2).max(80)
@@ -192,6 +194,10 @@ export default async function DashboardPage() {
     redirect("/login")
   }
 
+  const locale = await getLocale()
+  const dict = await getDictionary(locale)
+  const d = dict.dashboard
+
   // Load user's workspaces (simple)
   const workspaces = await prisma.workspace.findMany({
     where: {
@@ -213,68 +219,32 @@ export default async function DashboardPage() {
 
   return (
     <div className="min-h-screen bg-noise">
-      {/* Top nav */}
-      <nav className="sticky top-0 z-50 border-b border-[var(--border)] bg-[var(--background)]/80 backdrop-blur-xl">
-        <div className="max-w-6xl mx-auto px-6 h-14 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="h-7 w-7 rounded-md bg-gradient-to-br from-[#7c6cf0] to-[#a78bfa] flex items-center justify-center">
-              <GitMerge className="h-3.5 w-3.5 text-white" />
-            </div>
-            <span className="font-semibold text-[15px] tracking-tight">MergeEcho</span>
-          </div>
+      <DashboardNav
+        locale={locale}
+        dict={dict}
+        user={{ name: session.user.name, email: session.user.email, image: session.user.image }}
+        active="dashboard"
+      />
 
-          <div className="flex items-center gap-5 text-[13px]">
-            <Link href="/dashboard" className="text-white hover:text-white">Dashboard</Link>
-            <Link href="/dashboard/billing" className="text-[var(--text-secondary)] hover:text-white transition-colors">Billing</Link>
-
-            <div className="h-4 w-px bg-[var(--border)]" />
-
-            <div className="flex items-center gap-3">
-              {session.user.image && (
-                <Image
-                  src={session.user.image} 
-                  alt={session.user.name || ""} 
-                  width={28}
-                  height={28}
-                  className="h-7 w-7 rounded-full ring-1 ring-white/10" 
-                />
-              )}
-              <span className="text-[13px] text-[var(--text-secondary)] hidden sm:block">{session.user.name || session.user.email}</span>
-
-              <form action={async () => {
-                "use server"
-                await signOut({ redirectTo: "/" })
-              }}>
-                <button 
-                  type="submit" 
-                  className="text-[12px] px-3 py-1.5 rounded-md border border-[var(--border)] text-[var(--text-secondary)] hover:border-[var(--border-hover)] hover:text-white transition-colors"
-                >
-                  Sign out
-                </button>
-              </form>
-            </div>
-          </div>
-        </div>
-      </nav>
 
       <div className="max-w-6xl mx-auto px-6 py-10">
         <div className="mb-8">
-          <h1 className="text-xl font-semibold tracking-tight">Dashboard</h1>
-          <p className="text-[14px] text-[var(--text-secondary)] mt-1">Manage your workspaces and projects.</p>
+          <h1 className="text-xl font-semibold tracking-tight">{d.title}</h1>
+          <p className="text-[14px] text-[var(--text-secondary)] mt-1">{d.subtitle}</p>
         </div>
 
         <div className="grid lg:grid-cols-12 gap-6">
           {/* Create workspace */}
           <div className="lg:col-span-5 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6">
-            <h2 className="text-[15px] font-semibold">Create workspace</h2>
-            <p className="text-[13px] text-[var(--text-secondary)] mt-1">A workspace holds your projects and team. We&apos;ll set up a default project too.</p>
+            <h2 className="text-[15px] font-semibold">{d.createWorkspaceTitle}</h2>
+            <p className="text-[13px] text-[var(--text-secondary)] mt-1">{d.createWorkspaceDesc}</p>
         
             <form action={createWorkspaceAction} className="mt-5 space-y-3">
               <div>
-                <label className="block text-[12px] text-[var(--text-muted)] mb-1.5">Workspace name</label>
+                <label className="block text-[12px] text-[var(--text-muted)] mb-1.5">{d.workspaceName}</label>
                 <input 
                   name="name" 
-                  defaultValue="My Workspace" 
+                  defaultValue={d.workspaceNameDefault} 
                   required 
                   className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3.5 py-2.5 text-[14px] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]/40 transition-colors" 
                 />
@@ -283,18 +253,18 @@ export default async function DashboardPage() {
                 type="submit"
                 className="w-full rounded-lg bg-white py-2.5 text-[13px] font-medium text-[#0c0c0f] hover:bg-white/90 active:scale-[0.98] transition-all"
               >
-                Create workspace
+                {d.createWorkspace}
               </button>
             </form>
           </div>
 
           {/* Existing workspaces */}
           <div className="lg:col-span-7">
-            <h3 className="text-[13px] font-medium text-[var(--text-muted)] uppercase tracking-wide mb-3 px-0.5">Workspaces</h3>
+            <h3 className="text-[13px] font-medium text-[var(--text-muted)] uppercase tracking-wide mb-3 px-0.5">{d.workspaces}</h3>
 
             {workspaces.length === 0 ? (
               <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 text-[14px]">
-                <p className="text-[var(--text-secondary)]">No workspaces yet. Create one to get started.</p>
+                <p className="text-[var(--text-secondary)]">{d.noWorkspaces}</p>
               </div>
             ) : (
               <div className="space-y-3">
@@ -311,11 +281,11 @@ export default async function DashboardPage() {
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div>
                             <div className="font-medium text-[14px]">{ws.name}</div>
-                            <div className="mt-0.5 text-[12px] text-[var(--text-muted)]">{ws.subscription?.plan || "FREE"} plan</div>
+                            <div className="mt-0.5 text-[12px] text-[var(--text-muted)]">{ws.subscription?.plan || "FREE"} {d.planSuffix}</div>
                           </div>
                           <div className="text-right text-[12px] text-[var(--text-muted)]">
-                            <div>{projectCapacity.used}/{projectCapacity.limit} projects</div>
-                            <div className="mt-0.5">{memberCapacity.used}/{memberCapacity.limit} seats</div>
+                            <div>{projectCapacity.used}/{projectCapacity.limit} {d.projectsCount}</div>
+                            <div className="mt-0.5">{memberCapacity.used}/{memberCapacity.limit} {d.seatsCount}</div>
                           </div>
                         </div>
 
@@ -335,31 +305,31 @@ export default async function DashboardPage() {
                           <div className="mt-3 flex flex-wrap items-start gap-5">
                             <div>
                               {projectCapacity.isAtLimit ? (
-                                <p className="text-[12px] text-amber-300/80">Project limit reached. <Link href="/pricing" className="underline">Upgrade</Link> to add more.</p>
+                                <p className="text-[12px] text-amber-300/80">{d.projectLimitReached} <Link href="/pricing" className="underline">{d.upgrade}</Link> {d.toAddMore}</p>
                               ) : (
                                 <details className="max-w-sm">
-                                <summary className="cursor-pointer text-[12px] text-[var(--accent)] hover:text-[#a78bfa] transition-colors">Add project</summary>
+                                <summary className="cursor-pointer text-[12px] text-[var(--accent)] hover:text-[#a78bfa] transition-colors">{d.addProject}</summary>
                                 <form action={createProjectAction.bind(null, ws.id)} className="mt-2.5 flex gap-2">
-                                  <label className="sr-only" htmlFor={`project-name-${ws.id}`}>Project name</label>
+                                  <label className="sr-only" htmlFor={`project-name-${ws.id}`}>{d.projectName}</label>
                                   <input
                                     id={`project-name-${ws.id}`}
                                     name="name"
                                     required
                                     minLength={2}
                                     maxLength={80}
-                                    placeholder="Project name"
+                                    placeholder={d.projectName}
                                     className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-[13px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)]/40 focus:outline-none transition-colors"
                                   />
-                                  <button type="submit" className="rounded-md bg-white px-3 py-2 text-[13px] font-medium text-[#0c0c0f] hover:bg-white/90 transition-colors">Create</button>
+                                  <button type="submit" className="rounded-md bg-white px-3 py-2 text-[13px] font-medium text-[#0c0c0f] hover:bg-white/90 transition-colors">{d.create}</button>
                                 </form>
                                 </details>
                               )}
                             </div>
 
                             <details className="min-w-[18rem] max-w-sm">
-                              <summary className="cursor-pointer text-[12px] text-[var(--accent)] hover:text-[#a78bfa] transition-colors">Manage team</summary>
+                              <summary className="cursor-pointer text-[12px] text-[var(--accent)] hover:text-[#a78bfa] transition-colors">{d.manageTeam}</summary>
                               <div className="mt-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] p-3">
-                                <p className="text-[12px] leading-relaxed text-[var(--text-muted)]">Add someone who has already signed in with this email.</p>
+                                <p className="text-[12px] leading-relaxed text-[var(--text-muted)]">{d.addMemberHint}</p>
                                 <ul className="mt-3 space-y-2">
                                   {ws.members.map((member) => (
                                     <li key={member.id} className="flex items-center justify-between gap-3 text-[12px]">
@@ -371,7 +341,7 @@ export default async function DashboardPage() {
                                         <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">{member.role.toLowerCase()}</span>
                                         {member.role !== "OWNER" && (
                                           <form action={removeWorkspaceMemberAction.bind(null, ws.id, member.id)}>
-                                            <button type="submit" className="text-[10px] text-red-400/70 hover:text-red-300 transition-colors">Remove</button>
+                                            <button type="submit" className="text-[10px] text-red-400/70 hover:text-red-300 transition-colors">{d.remove}</button>
                                           </form>
                                         )}
                                       </div>
@@ -380,10 +350,10 @@ export default async function DashboardPage() {
                                 </ul>
 
                                 {memberCapacity.isAtLimit ? (
-                                  <p className="mt-3 text-[12px] text-amber-300/80">Seat limit reached. <Link href="/pricing" className="underline">Upgrade</Link> to add teammates.</p>
+                                  <p className="mt-3 text-[12px] text-amber-300/80">{d.seatLimitReached} <Link href="/pricing" className="underline">{d.upgrade}</Link> {d.toAddTeammates}</p>
                                 ) : (
                                   <form action={addWorkspaceMemberAction.bind(null, ws.id)} className="mt-3 grid gap-2 sm:grid-cols-[1fr_auto_auto]">
-                                    <label className="sr-only" htmlFor={`member-email-${ws.id}`}>Teammate email</label>
+                                    <label className="sr-only" htmlFor={`member-email-${ws.id}`}>{d.teammateEmail}</label>
                                     <input
                                       id={`member-email-${ws.id}`}
                                       name="email"
@@ -392,12 +362,12 @@ export default async function DashboardPage() {
                                       placeholder="teammate@company.com"
                                       className="min-w-0 rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[12px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)]/40 focus:outline-none transition-colors"
                                     />
-                                    <label className="sr-only" htmlFor={`member-role-${ws.id}`}>Role</label>
+                                    <label className="sr-only" htmlFor={`member-role-${ws.id}`}>{d.role}</label>
                                     <select id={`member-role-${ws.id}`} name="role" defaultValue="MEMBER" className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-2 text-[12px] text-[var(--text-secondary)] focus:border-[var(--accent)]/40 focus:outline-none transition-colors">
-                                      <option value="MEMBER">Member</option>
-                                      <option value="ADMIN">Admin</option>
+                                      <option value="MEMBER">{d.member}</option>
+                                      <option value="ADMIN">{d.admin}</option>
                                     </select>
-                                    <button type="submit" className="rounded-md bg-white px-3 py-2 text-[12px] font-medium text-[#0c0c0f] hover:bg-white/90 transition-colors">Add</button>
+                                    <button type="submit" className="rounded-md bg-white px-3 py-2 text-[12px] font-medium text-[#0c0c0f] hover:bg-white/90 transition-colors">{d.add}</button>
                                   </form>
                                 )}
                               </div>

@@ -1,7 +1,12 @@
 import Link from "next/link";
 import { GitMerge } from "lucide-react";
+import LanguageSwitcher from "@/components/LanguageSwitcher";
+import type { Locale } from "@/lib/i18n";
 
 type FreeToolLandingProps = {
+  locale: Locale;
+  brand: string;
+  navCta: string;
   eyebrow: string;
   title: string;
   description: string;
@@ -13,9 +18,20 @@ type FreeToolLandingProps = {
   toneName?: string;
   audienceName?: string;
   helperText: string;
+  toneLabel: string;
+  audienceLabel: string;
+  toneOptions: { professional: string; friendly: string; technical: string; plain: string };
+  audienceOptions: { customer: string; developer: string; internal: string };
+  footerNote: string;
+  asidePrefix: string;
+  asideLink: string;
+  asideSuffix: string;
 };
 
 export default function FreeToolLanding({
+  locale,
+  brand,
+  navCta,
   eyebrow,
   title,
   description,
@@ -27,6 +43,14 @@ export default function FreeToolLanding({
   toneName = "tone",
   audienceName = "audience",
   helperText,
+  toneLabel,
+  audienceLabel,
+  toneOptions,
+  audienceOptions,
+  footerNote,
+  asidePrefix,
+  asideLink,
+  asideSuffix,
 }: FreeToolLandingProps) {
   return (
     <div className="min-h-screen bg-noise">
@@ -37,11 +61,14 @@ export default function FreeToolLanding({
             <div className="h-7 w-7 rounded-md bg-gradient-to-br from-[#7c6cf0] to-[#a78bfa] flex items-center justify-center">
               <GitMerge className="h-3.5 w-3.5 text-white" />
             </div>
-            <span className="font-semibold text-[15px] tracking-tight">MergeEcho</span>
+            <span className="font-semibold text-[15px] tracking-tight">{brand}</span>
           </Link>
-          <Link href="/login" className="text-[13px] text-[var(--accent)] hover:text-[#a78bfa] transition-colors">
-            Connect GitHub for automation →
-          </Link>
+          <div className="flex items-center gap-3">
+            <LanguageSwitcher locale={locale} />
+            <Link href="/login" className="text-[13px] text-[var(--accent)] hover:text-[#a78bfa] transition-colors">
+              {navCta}
+            </Link>
+          </div>
         </div>
       </nav>
 
@@ -67,20 +94,20 @@ export default function FreeToolLanding({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-[12px] text-[var(--text-muted)] mb-1.5">Tone</label>
+                <label className="block text-[12px] text-[var(--text-muted)] mb-1.5">{toneLabel}</label>
                 <select name={toneName} className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3.5 py-2.5 text-[14px] text-[var(--text-primary)] focus:border-[var(--accent)]/40 focus:outline-none transition-colors">
-                  <option value="professional">Professional</option>
-                  <option value="friendly">Friendly</option>
-                  <option value="technical">Technical</option>
-                  <option value="plain">Plain &amp; simple</option>
+                  <option value="professional">{toneOptions.professional}</option>
+                  <option value="friendly">{toneOptions.friendly}</option>
+                  <option value="technical">{toneOptions.technical}</option>
+                  <option value="plain">{toneOptions.plain}</option>
                 </select>
               </div>
               <div>
-                <label className="block text-[12px] text-[var(--text-muted)] mb-1.5">Audience</label>
+                <label className="block text-[12px] text-[var(--text-muted)] mb-1.5">{audienceLabel}</label>
                 <select name={audienceName} className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3.5 py-2.5 text-[14px] text-[var(--text-primary)] focus:border-[var(--accent)]/40 focus:outline-none transition-colors">
-                  <option value="customer">Customers / End users</option>
-                  <option value="developer">Developers</option>
-                  <option value="internal">Internal team</option>
+                  <option value="customer">{audienceOptions.customer}</option>
+                  <option value="developer">{audienceOptions.developer}</option>
+                  <option value="internal">{audienceOptions.internal}</option>
                 </select>
               </div>
             </div>
@@ -91,12 +118,16 @@ export default function FreeToolLanding({
           </form>
 
           <p className="mt-4 text-[12px] leading-relaxed text-[var(--text-muted)]">
-            {helperText} Your input is not stored. Free results include a small &ldquo;Powered by MergeEcho&rdquo; attribution.
+            {helperText} {footerNote}
           </p>
         </section>
 
         <aside className="mt-6 rounded-xl border border-[var(--accent)]/20 bg-[var(--accent-soft)] p-5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
-          Need this for every merge? <Link href="/login" className="text-[var(--accent)] underline underline-offset-4 hover:text-[#a78bfa] transition-colors">Connect GitHub</Link> to generate AI candidates with source evidence, review releases with your team, and publish on a schedule.
+          {asidePrefix}{" "}
+          <Link href="/login" className="text-[var(--accent)] underline underline-offset-4 hover:text-[#a78bfa] transition-colors">
+            {asideLink}
+          </Link>{" "}
+          {asideSuffix}
         </aside>
       </main>
     </div>

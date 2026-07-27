@@ -68,6 +68,11 @@ See full details in `docs/MergeEcho_DevPlan.md`, `docs/MergeEcho_PRD_v1.3.md`, a
 ## Launch Readiness
 See `docs/LAUNCH_CHECKLIST.md`. Most items complete in dev. Configure production envs (Stripe live, GitHub App, domain) before going live.
 
+## Production deploy (VPS)
+
+- Manual: `docker compose -f docker-compose.prod.yml --env-file .env.production up --build -d` (see `docs/PRODUCTION_SETUP.md`)
+- Auto on `main` (self-hosted runner on the same VPS): `docs/SELF_HOSTED_DEPLOY.md`
+
 ## Key Commands
 
 - `npm run dev`

@@ -5,17 +5,26 @@ import { marked } from "marked";
 import sanitizeHtml from "sanitize-html";
 import { getPlanEntitlements } from "@/lib/entitlements";
 import ChangelogSubscribeForm from "@/components/ChangelogSubscribeForm";
+import LanguageSwitcher from "@/components/LanguageSwitcher";
+import { getDictionary, getLocale } from "@/lib/i18n";
+import { t } from "@/lib/i18n/format";
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
+  const locale = await getLocale();
+  const dict = await getDictionary(locale);
   const project = await prisma.project.findFirst({
     where: { slug },
     include: { workspace: { include: { subscription: true } } },
   });
 
   return {
-    title: project ? `${project.name} Changelog` : "Changelog",
-    description: project ? `Release notes for ${project.name}` : "",
+    title: project
+      ? t(dict.changelog.metaTitle, { name: project.name })
+      : dict.changelog.metaFallback,
+    description: project
+      ? t(dict.changelog.metaDescription, { name: project.name })
+      : "",
   };
 }
 
@@ -28,6 +37,10 @@ export default async function PublicChangelogPage({
 }) {
   const { slug } = await params;
   const { subscription } = await searchParams;
+  const locale = await getLocale();
+  const dict = await getDictionary(locale);
+  const c = dict.changelog;
+  const dateLocale = locale === "zh" ? "zh-CN" : "en-US";
 
   const project = await prisma.project.findFirst({
     where: { slug },
@@ -55,61 +68,70 @@ export default async function PublicChangelogPage({
 
   const formatDate = (date: Date | null) => {
     if (!date) return '';
-    return new Intl.DateTimeFormat('en-US', { 
+    return new Intl.DateTimeFormat(dateLocale, { 
       year: 'numeric', 
       month: 'long', 
       day: 'numeric' 
     }).format(date);
   };
 
+  const releaseCount = project.changelogPosts.length;
+  const releaseCountLabel = t(
+    releaseCount === 1 ? c.releasesCount : c.releasesCountPlural,
+    { count: releaseCount },
+  );
+
   return (
     <div className="min-h-screen bg-zinc-950 text-white">
       <div className="max-w-3xl mx-auto px-6 py-12">
         {/* Header */}
         <div className="mb-10">
-          <div className="flex items-center justify-between">
-            <Link href="/" className="text-sm text-white/60 hover:text-white">← Back to MergeEcho</Link>
-            {entitlements.hasRss && (
-              <a 
-                href={`/changelog/${slug}/rss.xml`} 
-                className="inline-flex items-center gap-1.5 text-sm rounded-full border border-white/20 px-3 py-1 hover:bg-white/5"
-              >
-                RSS <span className="text-emerald-400">→</span>
-              </a>
-            )}
+          <div className="flex items-center justify-between gap-4">
+            <Link href="/" className="text-sm text-white/60 hover:text-white">{c.backToMergeEcho}</Link>
+            <div className="flex items-center gap-3">
+              <LanguageSwitcher locale={locale} />
+              {entitlements.hasRss && (
+                <a 
+                  href={`/changelog/${slug}/rss.xml`} 
+                  className="inline-flex items-center gap-1.5 text-sm rounded-full border border-white/20 px-3 py-1 hover:bg-white/5"
+                >
+                  RSS <span className="text-emerald-400">→</span>
+                </a>
+              )}
+            </div>
           </div>
 
           <div className="mt-6">
             <h1 className="text-5xl font-semibold tracking-tighter">{project.name}</h1>
             <p className="mt-3 text-xl text-white/70 max-w-2xl">
-              {project.description || "Product updates and release notes."}
+              {project.description || c.defaultDescription}
             </p>
           </div>
 
           {hasPosts && (
             <div className="mt-4 text-sm text-white/50">
-              {project.changelogPosts.length} release{project.changelogPosts.length === 1 ? '' : 's'} • Latest {formatDate(project.changelogPosts[0].publishedAt)}
+              {releaseCountLabel} • {t(c.latest, { date: formatDate(project.changelogPosts[0].publishedAt) })}
             </div>
           )}
         </div>
 
         {subscription === "confirmed" && (
           <div role="status" className="mb-8 rounded-lg border border-emerald-400/30 bg-emerald-400/10 px-4 py-3 text-sm text-emerald-200">
-            Your email subscription is active.
+            {c.subscriptionConfirmed}
           </div>
         )}
         {subscription === "unsubscribed" && (
           <div role="status" className="mb-8 rounded-lg border border-white/15 bg-white/5 px-4 py-3 text-sm text-white/70">
-            You have been unsubscribed from email updates.
+            {c.subscriptionUnsubscribed}
           </div>
         )}
 
         {!hasPosts ? (
           <div className="rounded-2xl border border-white/10 bg-zinc-900 p-8 text-center">
-            <p className="text-white/70">No releases published yet.</p>
-            <p className="mt-2 text-sm text-white/50">{entitlements.hasRss ? "Check back soon or follow via RSS." : "Check back soon for product updates."}</p>
+            <p className="text-white/70">{c.noReleases}</p>
+            <p className="mt-2 text-sm text-white/50">{entitlements.hasRss ? c.checkBackRss : c.checkBack}</p>
             {entitlements.hasRss && (
-              <a href={`/changelog/${slug}/rss.xml`} className="mt-4 inline-block text-emerald-400 hover:underline">Subscribe to updates</a>
+              <a href={`/changelog/${slug}/rss.xml`} className="mt-4 inline-block text-emerald-400 hover:underline">{c.subscribeUpdates}</a>
             )}
           </div>
         ) : (
@@ -131,7 +153,7 @@ export default async function PublicChangelogPage({
                       rel="noopener"
                       className="text-white/40 hover:text-white transition"
                     >
-                      Share
+                      {c.share}
                     </a>
                   </div>
                 </div>
@@ -152,21 +174,31 @@ export default async function PublicChangelogPage({
         <div className="mt-16 border-t border-white/10 pt-8 text-center">
           {watermark && (
             <p className="text-xs text-white/40 mb-4">
-              {watermark}. <Link href="/" className="underline hover:text-white">Powered by trusted AI release notes</Link>
+              {watermark}. <Link href="/" className="underline hover:text-white">{c.poweredLink}</Link>
             </p>
           )}
 
           <div>
-            <p className="text-sm text-white/60 mb-3">Stay up to date with {project.name}</p>
-            <ChangelogSubscribeForm slug={slug} />
+            <p className="text-sm text-white/60 mb-3">{t(c.stayUpToDate, { name: project.name })}</p>
+            <ChangelogSubscribeForm
+              slug={slug}
+              labels={{
+                emailLabel: c.emailLabel,
+                emailPlaceholder: c.emailPlaceholder,
+                subscribing: c.subscribing,
+                emailMeUpdates: c.emailMeUpdates,
+                subscribeSuccess: c.subscribeSuccess,
+                subscribeFailed: c.subscribeFailed,
+              }}
+            />
             <div className="mt-4 flex flex-wrap justify-center gap-3">
               {entitlements.hasRss && (
                 <a href={`/changelog/${slug}/rss.xml`} className="rounded-xl border border-white/20 px-5 py-2 text-sm hover:bg-white/5 transition">
-                  Subscribe via RSS
+                  {c.subscribeRss}
                 </a>
               )}
               <Link href="/" className="rounded-xl bg-white px-5 py-2 text-sm font-medium text-black hover:bg-zinc-100 transition">
-                Get MergeEcho for your team
+                {c.getMergeEcho}
               </Link>
             </div>
           </div>
