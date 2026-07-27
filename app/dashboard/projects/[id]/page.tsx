@@ -11,6 +11,7 @@ import {
   disconnectRepository,
   pruneStaleGitHubInstallations,
   publishDraft,
+  retryBackfillRun,
   retrySourceEvent,
   restoreArchivedRelease,
   scheduleDraft,
@@ -19,6 +20,7 @@ import {
 import {
   addCandidateToDraft,
   clearSampleCandidates,
+  createDraftFromPendingCandidates,
   deleteCandidate,
   editCandidate,
   loadSampleCandidates,
@@ -36,18 +38,18 @@ import { getRepositoryIgnoreRules } from "@/lib/repository-filters"
 import LanguageSwitcher from "@/components/LanguageSwitcher"
 import { getDictionary, getLocale } from "@/lib/i18n"
 import { t } from "@/lib/i18n/format"
-import type { Dictionary, Locale } from "@/lib/i18n"
+import type { Dictionary } from "@/lib/i18n"
 
 export default async function ProjectPage({ 
   params, 
   searchParams 
 }: { 
   params: Promise<{ id: string }>,
-  searchParams: Promise<{ tab?: string; installed?: string; draft?: string; sort?: string }>
+  searchParams: Promise<{ tab?: string; installed?: string; draft?: string; sort?: string; backfill?: string }>
 }) {
   const session = await auth()
   const { id } = await params
-  const { tab, installed, draft: requestedDraftId, sort } = await searchParams
+  const { tab, installed, draft: requestedDraftId, sort, backfill } = await searchParams
   const justInstalled = installed === "true"
   const sortBy = sort === 'impact' ? 'impact' : 'default'
   const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://mergeecho.com").replace(/\/$/, "")
@@ -118,22 +120,29 @@ export default async function ProjectPage({
     take: 5,
   })
 
-  const recentSourceEvents = await prisma.sourceEvent.findMany({
-    where: { projectId: id },
-    orderBy: { createdAt: "desc" },
-    take: 8,
-    select: {
-      id: true,
-      eventType: true,
-      repoFullName: true,
-      pullNumber: true,
-      processingStatus: true,
-      processingAttempts: true,
-      lastError: true,
-      createdAt: true,
-      processedAt: true,
-    },
-  })
+  const [recentSourceEvents, latestBackfillRun] = await Promise.all([
+    prisma.sourceEvent.findMany({
+      where: { projectId: id },
+      orderBy: { createdAt: "desc" },
+      take: 8,
+      select: {
+        id: true,
+        eventType: true,
+        repoFullName: true,
+        pullNumber: true,
+        processingStatus: true,
+        processingAttempts: true,
+        lastError: true,
+        createdAt: true,
+        processedAt: true,
+      },
+    }),
+    prisma.backfillRun.findFirst({
+      where: { projectId: id },
+      orderBy: { createdAt: "desc" },
+      include: { integration: { select: { repoFullName: true } } },
+    }),
+  ])
 
   const canWrite = ["OWNER", "ADMIN"].includes(project.workspace.members[0]?.role || "")
   const mergeableCandidates = pendingCandidates.filter((candidate) => (
@@ -147,6 +156,7 @@ export default async function ProjectPage({
   )
   const candidatesAvailableForActiveDraft = mergeableCandidates.filter((candidate) => !candidateIdsReservedByOtherDrafts.has(candidate.id))
   const mergeSelectableCandidates = candidatesAvailableForActiveDraft.filter((candidate) => !currentDraftCandidateIds.has(candidate.id))
+  const candidatesAvailableForNewDraft = mergeableCandidates.filter((candidate) => !candidateIdsReservedByOtherDrafts.has(candidate.id))
   const activeDraftWarnings = activeDraftReadiness?.warnings || []
   const activeDraftErrors = activeDraftReadiness?.errors || []
   const draftDefaultTone = getDraftTone(project.defaultTone)
@@ -178,6 +188,7 @@ export default async function ProjectPage({
   const aiTokenTotal = (insights?.[2]._sum.inputTokens || 0) + (insights?.[2]._sum.outputTokens || 0)
 
   const integrations = project.integrations.filter(i => i.isActive)
+  const initialBatchProcessing = latestBackfillRun?.status === "QUEUED" || latestBackfillRun?.status === "RUNNING"
   const installationIds = [...new Set(project.integrations.flatMap((integration) => (
     integration.githubInstallationId ? [integration.githubInstallationId] : []
   )))]
@@ -274,6 +285,40 @@ export default async function ProjectPage({
       <div className="max-w-5xl mx-auto px-8 py-8 text-[var(--text-primary)]">
         {activeTab === "overview" && (
           <div className="space-y-8">
+            {latestBackfillRun && (
+              <div className={`rounded-lg border p-4 text-[14px] ${latestBackfillRun.status === "FAILED" ? "border-red-400/30 bg-red-400/10 text-red-100" : "border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--text-secondary)]"}`}>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="font-medium text-white">{p.backfillRunTitle} <span className="ml-1 text-xs text-white/60">{getBackfillRunStatusLabel(latestBackfillRun.status, p)}</span></p>
+                    <p className="mt-1 text-xs text-white/60">{latestBackfillRun.integration?.repoFullName || p.unknownRepo}</p>
+                  </div>
+                  {canWrite && latestBackfillRun.status === "FAILED" && (
+                    <form action={retryBackfillRun.bind(null, id, latestBackfillRun.id)}>
+                      <button type="submit" className="rounded-lg border border-white/25 px-3 py-2 text-xs text-white hover:bg-white/10">{p.retryBackfill}</button>
+                    </form>
+                  )}
+                </div>
+                <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-white/70">
+                  <span>{t(p.backfillQueued, { count: latestBackfillRun.queuedCount })}</span>
+                  <span>{t(p.backfillCompleted, { count: latestBackfillRun.completedCount })}</span>
+                  <span>{t(p.backfillIgnored, { count: latestBackfillRun.ignoredCount })}</span>
+                  <span>{t(p.backfillFailed, { count: latestBackfillRun.failedCount })}</span>
+                </div>
+                {latestBackfillRun.lastError && <p className="mt-2 text-xs text-red-200">{p.failure} {latestBackfillRun.lastError}</p>}
+              </div>
+            )}
+            {(backfill === "started" || (initialBatchProcessing && !latestBackfillRun && pendingCandidates.length === 0 && publishedPosts.length === 0)) && (
+              <div className="rounded-lg border border-[var(--accent)]/30 bg-[var(--accent-soft)] p-4 text-[14px] text-[var(--text-secondary)]">
+                <p className="font-medium text-[var(--accent)]">{p.initialBackfillStarted}</p>
+                <p className="mt-1">{p.initialBackfillStartedHint}</p>
+              </div>
+            )}
+            {backfill === "limit" && (
+              <div className="rounded-lg border border-amber-400/30 bg-amber-400/10 p-4 text-[14px] text-amber-100">
+                <p className="font-medium text-amber-300">{p.initialBackfillLimit}</p>
+                <p className="mt-1">{p.initialBackfillLimitHint}</p>
+              </div>
+            )}
             {/* Demo mode banner */}
             {pendingCandidates.some(c => c.title.startsWith("[Demo]")) && (
               <div className="rounded-lg border border-[var(--accent)]/30 bg-[var(--accent-soft)] p-4 flex flex-col sm:flex-row items-start sm:items-center gap-3 text-[14px]">
@@ -300,7 +345,7 @@ export default async function ProjectPage({
                 </div>
               </div>
             )}
-            {/* Quick Start Checklist for new users / waitlist validation */}
+            {/* New repositories are backfilled immediately; future merges continue automatically. */}
             {pendingCandidates.length === 0 && publishedPosts.length === 0 && (
               <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5">
                 <div className="font-medium text-[15px] mb-3">{p.quickStartTitle}</div>
@@ -308,7 +353,6 @@ export default async function ProjectPage({
                   <li>{p.quickStart1Prefix} <Link href={`/dashboard/projects/${id}?tab=repositories`} className="underline text-[var(--accent)] hover:text-[#a78bfa] transition-colors">{p.quickStart1Link}</Link> {p.quickStart1Suffix}</li>
                   <li>{p.quickStart2}</li>
                   <li>{p.quickStart3}</li>
-                  <li className="text-[var(--accent)]">{p.quickStart4}</li>
                 </ol>
                 <p className="mt-3 text-[12px] text-[var(--text-muted)]">{p.quickStartNote}</p>
               </div>
@@ -457,7 +501,7 @@ export default async function ProjectPage({
 
                       {/* Quality Gate - prominent */}
                       {(() => {
-                        const gate = runQualityGate(candidate);
+                        const gate = runQualityGate(candidate, project);
                         return (
                           <div className={`mt-3 mb-1 inline-flex items-center gap-2 rounded-lg px-2.5 py-1 text-[10px] font-medium ${gate.canPublish ? "bg-emerald-500/15 text-emerald-400" : "bg-red-500/15 text-red-300"}`}>
                             {gate.canPublish ? p.gatePassed : p.gateIssues}
@@ -468,7 +512,7 @@ export default async function ProjectPage({
 
                       {/* Gate details */}
                       {(() => {
-                        const gate = runQualityGate(candidate);
+                        const gate = runQualityGate(candidate, project);
                         if (gate.errors.length === 0 && gate.warnings.length === 0) return null;
                         return (
                           <div className="mt-1 mb-2 text-[10px] space-y-0.5">
@@ -484,6 +528,8 @@ export default async function ProjectPage({
                       {(() => {
                         const evidenceIds = new Set(stringList(candidate.sourceEvidenceIds))
                         const evidence = candidate.sourceEvent?.evidences.filter((item) => evidenceIds.has(item.id)) || []
+                        const evidenceById = new Map((candidate.sourceEvent?.evidences || []).map((item) => [item.id, item]))
+                        const claimEvidence = getClaimEvidence(candidate.claimEvidence)
                         const confidenceReasons = stringList(candidate.confidenceReasons)
                         const risks = stringList(candidate.risks)
 
@@ -521,6 +567,31 @@ export default async function ProjectPage({
                                         <li className="text-emerald-400/80">→ Commit a3f2b1c - Implement presence</li>
                                       </>
                                     )}
+                                  </ul>
+                                )}
+                              </div>
+                              <div>
+                                <div className="text-[10px] font-medium uppercase tracking-wide text-white/45">{p.claimEvidence}</div>
+                                {claimEvidence.length === 0 ? (
+                                  <p className="mt-1 text-white/55">{p.noClaimEvidence}</p>
+                                ) : (
+                                  <ul className="mt-2 space-y-2">
+                                    {claimEvidence.map((claim, index) => (
+                                      <li key={`${claim.text}-${index}`} className="rounded-lg border border-white/10 bg-zinc-950/70 px-3 py-2">
+                                        <p className="text-white/75">{claim.text}</p>
+                                        <div className="mt-1.5 flex flex-wrap gap-2 text-[10px]">
+                                          {claim.evidenceIds.map((evidenceId) => {
+                                            const item = evidenceById.get(evidenceId)
+                                            if (!item) return <span key={evidenceId} className="font-mono text-amber-200">{evidenceId}</span>
+                                            return item.githubUrl ? (
+                                              <a key={evidenceId} href={item.githubUrl} target="_blank" rel="noreferrer" className="text-emerald-300 underline decoration-emerald-300/30 underline-offset-2 hover:decoration-emerald-300">{item.title || p.sourceEvidence}</a>
+                                            ) : (
+                                              <span key={evidenceId} className="text-emerald-300">{item.title || p.sourceEvidence}</span>
+                                            )
+                                          })}
+                                        </div>
+                                      </li>
+                                    ))}
                                   </ul>
                                 )}
                               </div>
@@ -644,6 +715,7 @@ export default async function ProjectPage({
                       className={`rounded-lg border px-3 py-2 text-xs ${draft.id === activeDraft?.id ? "border-emerald-400/60 bg-emerald-400/10 text-emerald-200" : "border-white/15 text-white/60 hover:bg-white/5"}`}
                     >
                       <span className="font-medium">{draft.version || draft.title}</span>
+                      {draft.isAutoGenerated && <span className="ml-2 text-emerald-300">{p.autoGeneratedDraft}</span>}
                       {draft.scheduledFor && <span className="ml-2 text-white/50">{p.scheduled}</span>}
                     </Link>
                   ))}
@@ -655,7 +727,7 @@ export default async function ProjectPage({
                   <div className="mb-4 rounded-2xl border border-white/10 bg-zinc-900 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <div className="text-sm font-medium">{activeDraft.version ? `${activeDraft.version} · ` : ""}{activeDraft.title}</div>
+                        <div className="text-sm font-medium">{activeDraft.version ? `${activeDraft.version} · ` : ""}{activeDraft.title}{activeDraft.isAutoGenerated && <span className="ml-2 text-xs font-normal text-emerald-300">{p.autoGeneratedDraft}</span>}</div>
                         {activeDraft.scheduledFor ? (
                           <p className="mt-1 text-xs text-emerald-300">{t(p.scheduledFor, { date: formatEventDate(activeDraft.scheduledFor, dateLocale) })}</p>
                         ) : (
@@ -754,7 +826,18 @@ export default async function ProjectPage({
               ) : (
                 <div className="rounded-2xl border border-dashed border-white/15 p-6 text-sm text-white/60">
                   {p.createBatchHint}
-                  {pendingCandidates.length > 0 && <span className="block mt-1 text-white/50">{p.selectCandidatesHint}</span>}
+                  {candidatesAvailableForNewDraft.length > 0 ? (
+                    <>
+                      <p className="mt-1 text-white/50">{p.autoDraftHint}</p>
+                      {canWrite && (
+                        <form action={createDraftFromPendingCandidates.bind(null, id)} className="mt-4">
+                          <button type="submit" className="rounded-lg bg-white px-4 py-2 text-xs font-medium text-black hover:bg-zinc-200">
+                            {p.createAutoDraft}
+                          </button>
+                        </form>
+                      )}
+                    </>
+                  ) : pendingCandidates.length > 0 ? <span className="block mt-1 text-white/50">{p.selectCandidatesHint}</span> : null}
                 </div>
               )}
             </div>
@@ -1211,6 +1294,17 @@ function stringList(value: unknown) {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
 }
 
+function getClaimEvidence(value: unknown) {
+  if (!Array.isArray(value)) return [] as Array<{ text: string; evidenceIds: string[] }>
+  return value.flatMap((claim) => {
+    if (!claim || typeof claim !== "object" || Array.isArray(claim)) return []
+    const record = claim as Record<string, unknown>
+    const text = typeof record.text === "string" ? record.text.trim() : ""
+    const evidenceIds = stringList(record.evidenceIds)
+    return text && evidenceIds.length > 0 ? [{ text, evidenceIds }] : []
+  })
+}
+
 function getDraftTone(value: string | null) {
   return value === "plain" || value === "friendly" || value === "technical" ? value : "professional"
 }
@@ -1232,6 +1326,13 @@ function getEventStatusLabel(status: string, p: Dictionary["project"]) {
   if (status === "COMPLETED") return p.statusCompleted
   if (status === "FAILED") return p.statusFailed
   return p.statusIgnored
+}
+
+function getBackfillRunStatusLabel(status: string, p: Dictionary["project"]) {
+  if (status === "QUEUED") return p.backfillStatusQueued
+  if (status === "RUNNING") return p.backfillStatusRunning
+  if (status === "COMPLETED") return p.backfillStatusCompleted
+  return p.backfillStatusFailed
 }
 
 function getEventStatusColor(status: string) {

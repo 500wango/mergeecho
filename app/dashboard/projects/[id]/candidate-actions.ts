@@ -3,8 +3,10 @@
 import { auth } from "@/auth"
 import { prisma } from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
-import { MemberRole } from "@/app/generated/prisma/client"
+import { MemberRole, Prisma } from "@/app/generated/prisma/client"
 import { z } from "zod"
+import { redirect } from "next/navigation"
+import { appendCandidateToReleaseDraft, buildReleaseDraftMarkdown } from "@/lib/release-draft"
 
 const CandidateSelectionSchema = z.array(z.string().cuid()).min(2).max(12)
 const FeedbackSchema = z.object({
@@ -197,6 +199,7 @@ export async function mergeSelectedCandidates(projectId: string, formData: FormD
   const primary = orderedCandidates[0]
   const others = orderedCandidates.slice(1)
   const sourceEvidenceIds = uniqueStrings(orderedCandidates.flatMap((candidate) => stringArray(candidate.sourceEvidenceIds)))
+  const claimEvidence = uniqueClaimEvidence(orderedCandidates.flatMap((candidate) => claimEvidenceArray(candidate.claimEvidence)))
   const risks = uniqueStrings(orderedCandidates.flatMap((candidate) => stringArray(candidate.risks)))
   const confidenceReasons = uniqueStrings(orderedCandidates.flatMap((candidate) => stringArray(candidate.confidenceReasons)))
 
@@ -207,9 +210,10 @@ export async function mergeSelectedCandidates(projectId: string, formData: FormD
         title: mergeTitle || primary.title,
         summary: orderedCandidates.map((candidate) => candidate.summary).join("\n\n"),
         sourceEvidenceIds,
+        claimEvidence: claimEvidence.length > 0 ? claimEvidence : Prisma.DbNull,
         risks,
         confidenceReasons,
-        requiresHumanReview: orderedCandidates.some((candidate) => candidate.requiresHumanReview),
+        requiresHumanReview: true,
         editedByUserId: session.user.id,
       },
     }),
@@ -260,6 +264,7 @@ export async function editCandidate(candidateId: string, formData: FormData) {
     data: {
       title,
       summary,
+      requiresHumanReview: true,
       editedByUserId: session.user.id,
     },
   })
@@ -297,6 +302,27 @@ function uniqueStrings(values: string[]) {
   return [...new Set(values)]
 }
 
+function claimEvidenceArray(value: unknown) {
+  if (!Array.isArray(value)) return [] as Array<{ text: string; evidenceIds: string[] }>
+  return value.flatMap((claim) => {
+    if (!claim || typeof claim !== "object" || Array.isArray(claim)) return []
+    const record = claim as Record<string, unknown>
+    const text = typeof record.text === "string" ? record.text.trim() : ""
+    const evidenceIds = stringArray(record.evidenceIds)
+    return text && evidenceIds.length > 0 ? [{ text, evidenceIds }] : []
+  })
+}
+
+function uniqueClaimEvidence(claims: Array<{ text: string; evidenceIds: string[] }>) {
+  const seen = new Set<string>()
+  return claims.filter((claim) => {
+    const key = `${claim.text}\u0000${claim.evidenceIds.join("\u0000")}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 export async function addCandidateToDraft(projectId: string, candidateId: string) {
   const session = await auth()
   if (!session?.user?.id) throw new Error("Not authenticated")
@@ -308,14 +334,14 @@ export async function addCandidateToDraft(projectId: string, candidateId: string
 
     const candidate = await tx.changeCandidate.findFirst({
       where: { id: candidateId, projectId, status: "DRAFT", feedbackStatus: "NONE" },
-      select: { id: true },
+      select: { id: true, title: true, summary: true },
     })
     if (!candidate) throw new Error("Candidate is no longer available for a release")
 
     const drafts = await tx.changelogPost.findMany({
       where: { projectId, status: "DRAFT" },
       orderBy: { updatedAt: "desc" },
-      select: { id: true, sourceCandidateIds: true },
+      select: { id: true, bodyMarkdown: true, sourceCandidateIds: true },
     })
     const existingDraft = drafts.find((draft) => stringArray(draft.sourceCandidateIds).includes(candidateId))
     if (existingDraft) return
@@ -330,7 +356,7 @@ export async function addCandidateToDraft(projectId: string, candidateId: string
           projectId,
           title: "New Release",
           slug: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          bodyMarkdown: "",
+          bodyMarkdown: buildReleaseDraftMarkdown([candidate]),
           status: "DRAFT",
           authorId: session.user.id,
           sourceCandidateIds: [candidateId],
@@ -339,7 +365,10 @@ export async function addCandidateToDraft(projectId: string, candidateId: string
     } else {
       await tx.changelogPost.update({
         where: { id: activeDraft.id },
-        data: { sourceCandidateIds: [...stringArray(activeDraft.sourceCandidateIds), candidateId] },
+        data: {
+          sourceCandidateIds: [...stringArray(activeDraft.sourceCandidateIds), candidateId],
+          bodyMarkdown: appendCandidateToReleaseDraft(activeDraft.bodyMarkdown, candidate),
+        },
       })
     }
 
@@ -355,6 +384,69 @@ export async function addCandidateToDraft(projectId: string, candidateId: string
   })
 
   revalidatePath(`/dashboard/projects/${projectId}`)
+}
+
+/**
+ * Creates an editable release draft from the strongest unassigned candidates.
+ * Publishing still runs the full Quality Gate and always requires a human
+ * decision, but assembling a first draft should not require manual copying.
+ */
+export async function createDraftFromPendingCandidates(projectId: string) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+
+  await requireProjectWriteAccess(projectId, session.user.id)
+
+  const draft = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`mergeecho:draft:${projectId}`}))`
+
+    const drafts = await tx.changelogPost.findMany({
+      where: { projectId, status: "DRAFT" },
+      select: { sourceCandidateIds: true },
+    })
+    const reservedCandidateIds = new Set(drafts.flatMap((item) => stringArray(item.sourceCandidateIds)))
+    const candidates = await tx.changeCandidate.findMany({
+      where: {
+        projectId,
+        status: "DRAFT",
+        feedbackStatus: "NONE",
+        userImpactScore: { in: ["HIGH", "MEDIUM"] },
+      },
+      orderBy: [{ userImpactScore: "asc" }, { createdAt: "asc" }],
+      take: 24,
+      select: { id: true, title: true, summary: true },
+    })
+    const selected = candidates.filter((candidate) => !reservedCandidateIds.has(candidate.id)).slice(0, 12)
+    if (selected.length === 0) {
+      throw new Error("No high- or medium-impact candidates are available for a release draft")
+    }
+
+    const created = await tx.changelogPost.create({
+      data: {
+        projectId,
+        title: "Release draft",
+        slug: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        bodyMarkdown: buildReleaseDraftMarkdown(selected),
+        status: "DRAFT",
+        authorId: session.user.id,
+        sourceCandidateIds: selected.map((candidate) => candidate.id),
+      },
+    })
+    await tx.userActionLog.create({
+      data: {
+        userId: session.user.id,
+        projectId,
+        targetType: "ChangelogPost",
+        targetId: created.id,
+        actionType: "create_draft",
+        afterText: JSON.stringify({ sourceCandidateIds: selected.map((candidate) => candidate.id), generatedFromCandidates: true }),
+      },
+    })
+    return created
+  })
+
+  revalidatePath(`/dashboard/projects/${projectId}`)
+  redirect(`/dashboard/projects/${projectId}?draft=${draft.id}`)
 }
 
 export async function loadSampleCandidates(projectId: string) {
@@ -486,6 +578,7 @@ export async function loadSampleCandidates(projectId: string) {
         risks: s.risks,
         requiresHumanReview: s.requiresHumanReview,
         sourceEvidenceIds: allEvidenceIds,
+        claimEvidence: [{ text: s.summary, evidenceIds: allEvidenceIds }],
         status: "DRAFT",
         feedbackStatus: "NONE",
       },

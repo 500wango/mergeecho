@@ -6,9 +6,20 @@ import { generateCandidatesForSourceEvent } from "@/lib/ai";
 import { Prisma } from "@/app/generated/prisma/client";
 import { captureError } from "@/lib/monitor";
 import { publishChangelogDraft } from "@/lib/publishing";
-import { runCompensationScan } from "@/lib/compensation";
+import {
+  queueMissedMergedPrsForIntegration,
+  runCompensationScan,
+} from "@/lib/compensation";
+import { INITIAL_BACKFILL_LOOKBACK_DAYS } from "@/lib/initial-backfill";
 import { getRepositoryIgnoreReason, getRepositoryIgnoreRules } from "@/lib/repository-filters";
 import { deliverReleaseEmails } from "@/lib/changelog-email-delivery";
+import {
+  markBackfillRunFailed,
+  markBackfillRunRunning,
+  refreshBackfillRun,
+  refreshBackfillRunForSourceEvent,
+} from "@/lib/backfill-run";
+import { aggregateCandidatesIntoAutomaticDraft } from "@/lib/automatic-release-draft";
 
 type MergedPREventData = {
   sourceEventId: string;
@@ -17,6 +28,14 @@ type MergedPREventData = {
   pullNumber: number;
   installationId: number;
   retryKey: string;
+};
+
+type RepositoryConnectedEventData = {
+  integrationId: string;
+  projectId: string;
+  maxPullRequests: number;
+  scanKey: string;
+  backfillRunId: string;
 };
 
 type InngestStep = {
@@ -28,10 +47,70 @@ type MergedPRContext = {
   step: InngestStep;
 };
 
+type RepositoryConnectedContext = {
+  event: { data: RepositoryConnectedEventData };
+  step: InngestStep;
+};
+
 // This is the Inngest serve handler for Next.js App Router
 export const { GET, POST, PUT } = serve({
   client: inngest,
   functions: [
+    // A newly connected repository should demonstrate the product immediately.
+    // The scan runs off the request path and creates the same source events as
+    // the daily recovery scan, so all evidence and quota handling stay shared.
+    inngest.createFunction(
+      {
+        id: "backfill-connected-repository",
+        name: "Backfill Recent Merged PRs After Repository Connection",
+        triggers: [{ event: "github/repository.connected" }],
+        retries: 2,
+        idempotency: "event.data.scanKey",
+      },
+      async ({ event, step }: RepositoryConnectedContext) => {
+        await step.run("mark-backfill-running", () => markBackfillRunRunning(event.data.backfillRunId));
+        const integration = await step.run("load-connected-repository", async () => (
+          prisma.repositoryIntegration.findFirst({
+            where: {
+              id: event.data.integrationId,
+              projectId: event.data.projectId,
+              isActive: true,
+            },
+            select: {
+              id: true,
+              projectId: true,
+              githubInstallationId: true,
+              repoFullName: true,
+              isActive: true,
+            },
+          })
+        ));
+
+        if (!integration) {
+          await step.run("mark-backfill-unavailable", () => (
+            markBackfillRunFailed(event.data.backfillRunId, "Repository is no longer connected")
+          ));
+          return { queued: 0, skipped: "repository is no longer connected" };
+        }
+
+        try {
+          const result = await step.run("queue-recent-merged-prs", () => (
+            queueMissedMergedPrsForIntegration(
+              integration,
+              INITIAL_BACKFILL_LOOKBACK_DAYS,
+              event.data.maxPullRequests,
+              event.data.backfillRunId,
+            )
+          ));
+          await step.run("refresh-backfill-run", () => refreshBackfillRun(event.data.backfillRunId));
+          return result;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Initial repository scan failed";
+          await markBackfillRunFailed(event.data.backfillRunId, message);
+          throw error;
+        }
+      },
+    ),
     // Process a merged PR after webhook received it
     inngest.createFunction(
       {
@@ -116,6 +195,7 @@ export const { GET, POST, PUT } = serve({
                 },
               });
             });
+            await step.run("refresh-backfill-after-ignore", () => refreshBackfillRunForSourceEvent(sourceEventId));
             return { success: true, ignored: filterResult.reason };
           }
 
@@ -157,6 +237,7 @@ export const { GET, POST, PUT } = serve({
                 },
               });
             });
+            await step.run("refresh-backfill-after-content-ignore", () => refreshBackfillRunForSourceEvent(sourceEventId));
             return { success: true, ignored: contentIgnoreReason };
           }
 
@@ -252,6 +333,13 @@ export const { GET, POST, PUT } = serve({
             });
           });
 
+          const automaticDraft = await step.run("aggregate-release-draft", () => (
+            aggregateCandidatesIntoAutomaticDraft({
+              projectId,
+              candidateIds: aiResult.candidates.map((candidate) => candidate.id),
+            })
+          ));
+
           await step.run("log-completion", async () => {
             console.log(`[Inngest] Finished PR #${pullNumber}. Created ${aiResult.candidates.length} ChangeCandidates.`);
           });
@@ -262,12 +350,14 @@ export const { GET, POST, PUT } = serve({
               data: { processingStatus: "COMPLETED", processedAt: new Date(), lastError: null },
             });
           });
+          await step.run("refresh-backfill-after-completion", () => refreshBackfillRunForSourceEvent(sourceEventId));
 
           return {
             success: true,
             sourceEventId,
             evidenceCount: evidenceRecords.length,
             candidatesCreated: aiResult.candidates.length,
+            automaticDraft,
           };
         } catch (error) {
           const message = error instanceof Error ? error.message : "Unknown event processing error";
@@ -275,6 +365,7 @@ export const { GET, POST, PUT } = serve({
             where: { id: sourceEventId },
             data: { processingStatus: "FAILED", lastError: message.slice(0, 2_000) },
           });
+          await refreshBackfillRunForSourceEvent(sourceEventId);
           captureError(error instanceof Error ? error : new Error(message), { sourceEventId, projectId, pullNumber });
           throw error;
         }

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { GitMerge, ArrowRight } from "lucide-react";
+import { GitMerge } from "lucide-react";
 import LanguageSwitcher from "@/components/LanguageSwitcher";
 import {
   generateConventionalChangelogAction,
@@ -91,8 +91,8 @@ export default async function FreeToolsPage({ searchParams }: ToolPageProps) {
           </Link>
           <div className="flex items-center gap-3">
             <LanguageSwitcher locale={locale} />
-            <Link href="/pricing" className="text-[13px] text-[var(--accent)] hover:text-[#a78bfa] flex items-center gap-1.5 transition-colors">
-              {dict.tools.joinWaitlist} <ArrowRight className="h-3 w-3" />
+            <Link href="/login" className="text-[13px] text-[var(--accent)] hover:text-[#a78bfa] flex items-center gap-1.5 transition-colors">
+              {dict.tools.freeToolNavCta}
             </Link>
           </div>
         </div>
@@ -161,7 +161,7 @@ export default async function FreeToolsPage({ searchParams }: ToolPageProps) {
             <div className="rounded-xl border border-[var(--accent)]/20 bg-[var(--accent-soft)] p-5 text-[13px] text-[var(--text-secondary)] leading-relaxed">
               {dict.tools.waitlistCta}
               <br />
-              <Link href="/pricing" className="text-[var(--accent)] underline underline-offset-4 font-medium hover:text-[#a78bfa] transition-colors">{dict.tools.joinWaitlistArrow}</Link>
+              <Link href="/login" className="text-[var(--accent)] underline underline-offset-4 font-medium hover:text-[#a78bfa] transition-colors">{dict.tools.freeToolNavCta}</Link>
             </div>
           </aside>
         </div>

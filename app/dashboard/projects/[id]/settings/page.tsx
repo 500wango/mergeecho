@@ -99,6 +99,61 @@ export default async function ProjectSettingsPage({ params }: { params: Promise<
                 </label>
               </div>
 
+              <div className="border-t border-white/10 pt-5">
+                <h3 className="text-sm font-medium text-white">{s.releaseContextTitle}</h3>
+                <p className="mt-1 text-xs text-white/50">{s.releaseContextDesc}</p>
+                <div className="mt-4 grid gap-5 sm:grid-cols-2">
+                  <label className="grid gap-1.5 text-xs text-white/60">
+                    {s.releaseStage}
+                    <select
+                      name="releaseStage"
+                      defaultValue={project.releaseStage}
+                      disabled={!canWrite}
+                      className="rounded-xl border border-white/15 bg-black px-3 py-2.5 text-sm text-white focus:border-white/40 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <option value="general_availability">{s.generalAvailability}</option>
+                      <option value="beta">{s.beta}</option>
+                      <option value="private_preview">{s.privatePreview}</option>
+                      <option value="alpha">{s.alpha}</option>
+                    </select>
+                  </label>
+                  <label className="flex items-center gap-2 self-end pb-2 text-xs text-white/70">
+                    <input
+                      type="checkbox"
+                      name="autoCreateReleaseDrafts"
+                      defaultChecked={project.autoCreateReleaseDrafts}
+                      disabled={!canWrite}
+                      className="h-4 w-4 accent-emerald-500 disabled:cursor-not-allowed"
+                    />
+                    {s.autoCreateReleaseDrafts}
+                  </label>
+                </div>
+                <div className="mt-5 grid gap-5 sm:grid-cols-2">
+                  <label className="grid gap-1.5 text-xs text-white/60">
+                    {s.availabilityNote} <span className="text-white/35">({dict.common.optional})</span>
+                    <textarea
+                      name="availabilityNote"
+                      defaultValue={project.availabilityNote || ""}
+                      maxLength={1000}
+                      disabled={!canWrite}
+                      placeholder={s.availabilityNotePlaceholder}
+                      className="min-h-24 rounded-xl border border-white/15 bg-black p-3 text-sm text-white placeholder:text-white/30 focus:border-white/40 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                    />
+                  </label>
+                  <label className="grid gap-1.5 text-xs text-white/60">
+                    {s.releaseLimitations} <span className="text-white/35">({dict.common.optional})</span>
+                    <textarea
+                      name="releaseLimitations"
+                      defaultValue={project.releaseLimitations || ""}
+                      maxLength={1000}
+                      disabled={!canWrite}
+                      placeholder={s.releaseLimitationsPlaceholder}
+                      className="min-h-24 rounded-xl border border-white/15 bg-black p-3 text-sm text-white placeholder:text-white/30 focus:border-white/40 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                    />
+                  </label>
+                </div>
+              </div>
+
               {canWrite ? (
                 <button type="submit" className="justify-self-start rounded-xl bg-white px-4 py-2.5 text-sm font-medium text-black hover:bg-zinc-200">
                   {s.saveDefaults}

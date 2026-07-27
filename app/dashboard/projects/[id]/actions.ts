@@ -15,11 +15,23 @@ import {
 import { redirect } from "next/navigation"
 import { z } from "zod"
 import { getRepositoryIgnoreRules } from "@/lib/repository-filters"
+import { getUsageStatus } from "@/lib/billing"
+import { getInitialBackfillLimit } from "@/lib/initial-backfill"
+import {
+  markBackfillRunFailed,
+  markBackfillRunRunning,
+  refreshBackfillRun,
+  refreshBackfillRunForSourceEvent,
+} from "@/lib/backfill-run"
 
 const ProjectSettingsSchema = z.object({
   description: z.string().trim().max(500),
   defaultAudience: z.enum(["customer", "developer", "internal", "support"]),
   defaultTone: z.enum(["plain", "professional", "friendly", "technical"]),
+  releaseStage: z.enum(["general_availability", "beta", "private_preview", "alpha"]),
+  availabilityNote: z.string().trim().max(1_000),
+  releaseLimitations: z.string().trim().max(1_000),
+  autoCreateReleaseDrafts: z.boolean(),
 })
 
 const RepositorySettingsSchema = z.object({
@@ -53,7 +65,7 @@ export async function connectRepository(projectId: string, repoFullName: string,
   const session = await auth()
   if (!session?.user?.id) throw new Error("Not authenticated")
 
-  await requireProjectAccess(projectId, session.user.id, { write: true })
+  const project = await requireProjectAccess(projectId, session.user.id, { write: true })
   const integrations = await prisma.repositoryIntegration.findMany({ where: { projectId } })
 
   const existingInstall = selectedInstallationId
@@ -77,7 +89,8 @@ export async function connectRepository(projectId: string, repoFullName: string,
     throw new Error("The installed GitHub App cannot access this repository")
   }
 
-  await prisma.repositoryIntegration.upsert({
+  const existingIntegration = integrations.find((integration) => integration.repoFullName.toLowerCase() === repository.fullName.toLowerCase())
+  const integration = await prisma.repositoryIntegration.upsert({
     where: { projectId_repoFullName: { projectId, repoFullName: repository.fullName } },
     create: {
       projectId,
@@ -96,7 +109,43 @@ export async function connectRepository(projectId: string, repoFullName: string,
     },
   })
 
+  let backfill: "started" | "limit" | "already-connected" = "already-connected"
+  if (!existingIntegration?.isActive) {
+    const subscription = await prisma.subscription.findUnique({ where: { workspaceId: project.workspaceId } })
+    const maxPullRequests = getInitialBackfillLimit(subscription ? getUsageStatus(subscription).remaining : undefined)
+
+    if (maxPullRequests > 0) {
+      const run = await prisma.backfillRun.create({
+        data: {
+          projectId,
+          integrationId: integration.id,
+          requestedLimit: maxPullRequests,
+        },
+      })
+      try {
+        await inngest.send({
+          id: `repository-connected:${run.id}`,
+          name: "github/repository.connected",
+          data: {
+            integrationId: integration.id,
+            projectId,
+            maxPullRequests,
+            scanKey: `initial-backfill:${run.id}`,
+            backfillRunId: run.id,
+          },
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Could not queue the initial repository scan"
+        await markBackfillRunFailed(run.id, message)
+      }
+      backfill = "started"
+    } else {
+      backfill = "limit"
+    }
+  }
+
   revalidateProject(projectId)
+  return { backfill }
 }
 
 export async function connectRepositoryFromSelection(projectId: string, formData: FormData) {
@@ -106,13 +155,15 @@ export async function connectRepositoryFromSelection(projectId: string, formData
 
   const installationId = selection.slice(0, separator)
   const repoFullName = selection.slice(separator + 2)
-  await connectRepository(projectId, repoFullName, installationId)
+  const { backfill } = await connectRepository(projectId, repoFullName, installationId)
+  redirect(`/dashboard/projects/${projectId}?backfill=${backfill}`)
 }
 
 export async function connectRepositoryManually(projectId: string, formData: FormData) {
   const repoFullName = String(formData.get("repoFullName") || "").trim()
   const installationId = String(formData.get("installationId") || "").trim() || undefined
-  await connectRepository(projectId, repoFullName, installationId)
+  const { backfill } = await connectRepository(projectId, repoFullName, installationId)
+  redirect(`/dashboard/projects/${projectId}?backfill=${backfill}`)
 }
 
 export async function updateProjectSettings(projectId: string, formData: FormData) {
@@ -124,6 +175,10 @@ export async function updateProjectSettings(projectId: string, formData: FormDat
     description: formData.get("description"),
     defaultAudience: formData.get("defaultAudience"),
     defaultTone: formData.get("defaultTone"),
+    releaseStage: formData.get("releaseStage"),
+    availabilityNote: formData.get("availabilityNote"),
+    releaseLimitations: formData.get("releaseLimitations"),
+    autoCreateReleaseDrafts: formData.get("autoCreateReleaseDrafts") === "on",
   })
   if (!parsed.success) throw new Error("Invalid project settings")
 
@@ -133,6 +188,10 @@ export async function updateProjectSettings(projectId: string, formData: FormDat
       description: parsed.data.description || null,
       defaultAudience: parsed.data.defaultAudience,
       defaultTone: parsed.data.defaultTone,
+      releaseStage: parsed.data.releaseStage,
+      availabilityNote: parsed.data.availabilityNote || null,
+      releaseLimitations: parsed.data.releaseLimitations || null,
+      autoCreateReleaseDrafts: parsed.data.autoCreateReleaseDrafts,
     },
   })
 
@@ -312,6 +371,7 @@ export async function retrySourceEvent(projectId: string, sourceEventId: string)
       },
     }),
   ])
+  await refreshBackfillRunForSourceEvent(sourceEventId)
 
   await inngest.send({
     id: `github-pr-manual-retry:${sourceEventId}:${Date.now()}`,
@@ -336,6 +396,125 @@ export async function retrySourceEvent(projectId: string, sourceEventId: string)
     },
   })
 
+  revalidateProject(projectId)
+}
+
+/** Retry a failed initial backfill without bypassing the workspace's current AI quota. */
+export async function retryBackfillRun(projectId: string, backfillRunId: string) {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error("Not authenticated")
+
+  const project = await requireProjectAccess(projectId, session.user.id, { write: true })
+  const run = await prisma.backfillRun.findFirst({
+    where: { id: backfillRunId, projectId },
+    include: {
+      integration: {
+        select: {
+          id: true,
+          githubInstallationId: true,
+          repoFullName: true,
+          isActive: true,
+        },
+      },
+    },
+  })
+  if (!run) throw new Error("Backfill run not found")
+  if (run.status !== "FAILED") throw new Error("Only failed backfill runs can be retried")
+
+  const subscription = await prisma.subscription.findUnique({ where: { workspaceId: project.workspaceId } })
+  const maxPullRequests = getInitialBackfillLimit(subscription ? getUsageStatus(subscription).remaining : undefined)
+  if (maxPullRequests <= 0) throw new Error("No AI generations remaining for a backfill retry")
+
+  const failedEvents = await prisma.sourceEvent.findMany({
+    where: { backfillRunId, processingStatus: "FAILED" },
+    orderBy: { createdAt: "asc" },
+    take: maxPullRequests,
+    select: { id: true, repoFullName: true, githubInstallationId: true, pullNumber: true },
+  })
+
+  if (failedEvents.length > 0) {
+    const eventIds = failedEvents.map((event) => event.id)
+    await prisma.$transaction([
+      prisma.changeCandidate.deleteMany({ where: { sourceEventId: { in: eventIds } } }),
+      prisma.sourceEvidence.deleteMany({ where: { sourceEventId: { in: eventIds } } }),
+      prisma.sourceEvent.updateMany({
+        where: { id: { in: eventIds }, backfillRunId, processingStatus: "FAILED" },
+        data: {
+          processingStatus: "PENDING",
+          processingStartedAt: null,
+          processedAt: null,
+          lastError: null,
+        },
+      }),
+      prisma.backfillRun.update({
+        where: { id: backfillRunId },
+        data: { status: "RUNNING", completedAt: null, lastError: null },
+      }),
+    ])
+    await refreshBackfillRun(backfillRunId)
+
+    try {
+      for (const event of failedEvents) {
+        if (!event.repoFullName || !event.githubInstallationId || !event.pullNumber) {
+          throw new Error("A failed PR is missing GitHub retry information")
+        }
+        await inngest.send({
+          id: `github-pr-backfill-retry:${event.id}:${Date.now()}`,
+          name: "github/pr.merged",
+          data: {
+            sourceEventId: event.id,
+            projectId,
+            repoFullName: event.repoFullName,
+            pullNumber: event.pullNumber,
+            installationId: Number(event.githubInstallationId),
+            retryKey: `backfill-retry:${event.id}:${Date.now()}`,
+          },
+        })
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not queue a backfill retry"
+      await prisma.sourceEvent.updateMany({
+        where: { id: { in: eventIds }, processingStatus: "PENDING" },
+        data: { processingStatus: "FAILED", lastError: message.slice(0, 2_000) },
+      })
+      await refreshBackfillRun(backfillRunId)
+      throw error
+    }
+  } else {
+    if (!run.integration?.isActive || !run.integration.githubInstallationId) {
+      await markBackfillRunFailed(backfillRunId, "Repository is no longer connected")
+      throw new Error("Repository is no longer connected")
+    }
+    await markBackfillRunRunning(backfillRunId)
+    await prisma.backfillRun.update({ where: { id: backfillRunId }, data: { requestedLimit: maxPullRequests } })
+    try {
+      await inngest.send({
+        id: `repository-backfill-retry:${backfillRunId}:${Date.now()}`,
+        name: "github/repository.connected",
+        data: {
+          integrationId: run.integration.id,
+          projectId,
+          maxPullRequests,
+          scanKey: `backfill-retry:${backfillRunId}:${Date.now()}`,
+          backfillRunId,
+        },
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not queue a backfill retry"
+      await markBackfillRunFailed(backfillRunId, message)
+      throw error
+    }
+  }
+
+  await prisma.userActionLog.create({
+    data: {
+      userId: session.user.id,
+      projectId,
+      targetType: "BackfillRun",
+      targetId: backfillRunId,
+      actionType: "retry_backfill",
+    },
+  })
   revalidateProject(projectId)
 }
 

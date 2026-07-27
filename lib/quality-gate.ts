@@ -59,6 +59,7 @@ const INTERNAL_JARGON = [
 
 export interface QualityCheckResult {
   hasEvidence: boolean;
+  hasClaimEvidence: boolean;
   lowConfidence: boolean;
   isBreaking: boolean;
   hasSensitive: boolean;
@@ -69,6 +70,27 @@ export interface QualityCheckResult {
   errors: string[];
   warnings: string[];
   canPublish: boolean;
+}
+
+export type ReleaseContext = {
+  releaseStage?: string | null;
+  availabilityNote?: string | null;
+  releaseLimitations?: string | null;
+};
+
+type ClaimEvidence = { text: string; evidenceIds: string[] };
+
+function getClaimEvidence(value: unknown): ClaimEvidence[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((claim) => {
+    if (!claim || typeof claim !== "object" || Array.isArray(claim)) return [];
+    const record = claim as Record<string, unknown>;
+    const text = typeof record.text === "string" ? record.text.trim() : "";
+    const evidenceIds = Array.isArray(record.evidenceIds)
+      ? [...new Set(record.evidenceIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))]
+      : [];
+    return text && evidenceIds.length > 0 ? [{ text, evidenceIds }] : [];
+  });
 }
 
 export function runPublishContentGate(markdown: string): Pick<QualityCheckResult, "hasSensitive" | "errors" | "warnings" | "canPublish"> {
@@ -96,7 +118,7 @@ export function runPublishContentGate(markdown: string): Pick<QualityCheckResult
   };
 }
 
-export function runQualityGate(candidate: Partial<ChangeCandidate>): QualityCheckResult {
+export function runQualityGate(candidate: Partial<ChangeCandidate>, releaseContext: ReleaseContext = {}): QualityCheckResult {
   const errors: string[] = [];
   const warnings: string[] = [];
   const confirmationReasons: string[] = [];
@@ -108,6 +130,21 @@ export function runQualityGate(candidate: Partial<ChangeCandidate>): QualityChec
     errors.push("缺少证据链：此变更没有关联的 PR / commit / diff 证据");
   }
 
+  const claimEvidence = getClaimEvidence(candidate.claimEvidence);
+  const hasClaimEvidence = claimEvidence.length > 0;
+  // `null` represents older candidates created before the claim-level mapping
+  // existed. They remain publishable only after an explicit human review; new
+  // candidates persist an array and are blocked when that array is empty.
+  if (!hasClaimEvidence) {
+    if (Array.isArray(candidate.claimEvidence)) {
+      errors.push("缺少逐项证据：候选中的具体表述没有关联到来源证据");
+    } else {
+      const reason = "此历史候选没有逐项证据映射：发布前需要人工确认每项表述";
+      warnings.push(reason);
+      confirmationReasons.push(reason);
+    }
+  }
+
   const lowConfidence = candidate.aiConfidence === "LOW";
   if (lowConfidence) {
     const reason = "AI 置信度低：发布前需要人工确认";
@@ -117,6 +154,23 @@ export function runQualityGate(candidate: Partial<ChangeCandidate>): QualityChec
 
   if (candidate.requiresHumanReview) {
     const reason = "AI 标记为需要人工审核";
+    warnings.push(reason);
+    confirmationReasons.push(reason);
+  }
+
+  const releaseStage = releaseContext.releaseStage?.trim();
+  if (releaseStage && releaseStage !== "general_availability") {
+    const reason = `当前发布阶段为 ${releaseStage}：请确认候选未夸大可用范围`;
+    warnings.push(reason);
+    confirmationReasons.push(reason);
+  }
+  if (releaseContext.availabilityNote?.trim()) {
+    const reason = "项目设置包含可用范围说明：请确认发布内容准确反映目标用户或地区";
+    warnings.push(reason);
+    confirmationReasons.push(reason);
+  }
+  if (releaseContext.releaseLimitations?.trim()) {
+    const reason = "项目设置包含限制或迁移说明：请在发布前确认这些信息已被妥善处理";
     warnings.push(reason);
     confirmationReasons.push(reason);
   }
@@ -164,6 +218,7 @@ export function runQualityGate(candidate: Partial<ChangeCandidate>): QualityChec
 
   return {
     hasEvidence,
+    hasClaimEvidence,
     lowConfidence,
     isBreaking,
     hasSensitive,

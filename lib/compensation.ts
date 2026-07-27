@@ -23,6 +23,8 @@ export type CompensationScanResult = {
 export async function queueMissedMergedPrsForIntegration(
   integration: ScannableIntegration,
   lookbackDays = 7,
+  maxPullRequests?: number,
+  backfillRunId?: string,
 ): Promise<CompensationScanResult> {
   if (!integration.isActive || !integration.githubInstallationId || integration.repoFullName.startsWith("__installation_")) {
     return { integrationId: integration.id, repository: integration.repoFullName, queued: 0, skipped: "integration is incomplete" };
@@ -32,6 +34,9 @@ export async function queueMissedMergedPrsForIntegration(
   const installationId = Number(integration.githubInstallationId);
   if (!owner || !repo || !Number.isSafeInteger(installationId)) {
     return { integrationId: integration.id, repository: integration.repoFullName, queued: 0, skipped: "repository configuration is invalid" };
+  }
+  if (maxPullRequests !== undefined && maxPullRequests <= 0) {
+    return { integrationId: integration.id, repository: integration.repoFullName, queued: 0, skipped: "no AI generations remaining" };
   }
 
   const octokit = await getInstallationOctokit(installationId);
@@ -43,7 +48,7 @@ export async function queueMissedMergedPrsForIntegration(
   const existingUrls = existingEvents
     .map((event) => getPullRequestUrl(event.payload))
     .filter((url): url is string => Boolean(url));
-  const missed = await scanMissedMergedPRs(octokit, owner, repo, since, existingUrls);
+  const missed = await scanMissedMergedPRs(octokit, owner, repo, since, existingUrls, maxPullRequests);
 
   let queued = 0;
   for (const prData of missed) {
@@ -61,6 +66,7 @@ export async function queueMissedMergedPrsForIntegration(
           repoFullName: integration.repoFullName,
           githubInstallationId: integration.githubInstallationId,
           pullNumber: prData.number,
+          backfillRunId,
           payload: toScanPayload(prData),
         },
         select: { id: true },

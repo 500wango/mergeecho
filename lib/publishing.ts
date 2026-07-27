@@ -33,7 +33,12 @@ export type DraftPublishReadiness = {
 export async function getDraftPublishReadiness(projectId: string, draftId: string): Promise<DraftPublishReadiness> {
   const project = await prisma.project.findUnique({
     where: { id: projectId },
-    select: { slug: true },
+    select: {
+      slug: true,
+      releaseStage: true,
+      availabilityNote: true,
+      releaseLimitations: true,
+    },
   });
   if (!project) throw new Error("Project not found");
 
@@ -65,7 +70,7 @@ export async function getDraftPublishReadiness(projectId: string, draftId: strin
   }
 
   for (const candidate of releaseCandidates) {
-    const gate = runQualityGate(candidate);
+    const gate = runQualityGate(candidate, project);
     errors.push(...gate.errors);
     warnings.push(...gate.warnings);
   }

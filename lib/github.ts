@@ -225,7 +225,8 @@ export async function scanMissedMergedPRs(
   owner: string,
   repo: string,
   since: Date,
-  existingEventIds: string[]
+  existingEventIds: string[],
+  maxResults?: number,
 ): Promise<PRData[]> {
   const { data: prs } = await octokit.rest.pulls.list({
     owner,
@@ -239,6 +240,7 @@ export async function scanMissedMergedPRs(
   const missed: PRData[] = [];
 
   for (const pr of prs) {
+    if (maxResults !== undefined && missed.length >= maxResults) break;
     if (!pr.merged_at) continue;
     const mergedAt = new Date(pr.merged_at);
     if (mergedAt < since) break;

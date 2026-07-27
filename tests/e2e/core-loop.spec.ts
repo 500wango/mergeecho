@@ -66,8 +66,8 @@ test.describe("free tools", () => {
     const form = page.getByTestId("tools-form");
     await expect(form.getByText("TONE")).toBeVisible();
     await expect(form.getByText("AUDIENCE")).toBeVisible();
-    await expect(page.getByText(/Everything below works without an account/i)).toBeVisible();
-    await expect(page.getByText(/Generated locally\s+—\s+your text is not stored/i)).toBeVisible();
+    await expect(page.getByText(/For a quick conversion of text you already have/i)).toBeVisible();
+    await expect(page.getByText(/A local structured formatter/i)).toBeVisible();
     await expect(page.locator("#pr")).toContainText("PR to Release Notes");
     await expect(page.locator("#conventional")).toContainText("Conventional Commits to Changelog");
   });
