@@ -51,6 +51,8 @@ jobs:
       GITHUB_APP_SLUG: ${{ secrets.MERGEECHO_GITHUB_APP_SLUG }}
       GITHUB_APP_PRIVATE_KEY: ${{ secrets.MERGEECHO_GITHUB_APP_PRIVATE_KEY }}
       GITHUB_WEBHOOK_SECRET: ${{ secrets.MERGEECHO_GITHUB_WEBHOOK_SECRET }}
+      INNGEST_EVENT_KEY: ${{ secrets.MERGEECHO_INNGEST_EVENT_KEY }}
+      INNGEST_SIGNING_KEY: ${{ secrets.MERGEECHO_INNGEST_SIGNING_KEY }}
 
     steps:
       - name: Resolve deploy SHA
@@ -166,6 +168,21 @@ jobs:
           set_env_value GITHUB_APP_SLUG "${GITHUB_APP_SLUG}" "${ENV_FILE}"
           set_env_value GITHUB_WEBHOOK_SECRET "${GITHUB_WEBHOOK_SECRET}" "${ENV_FILE}"
           echo "==> GitHub OAuth and App credentials configured"
+
+          # Inngest keys are optional here so an existing deployment that keeps
+          # them in .env.production remains deployable. When either repository
+          # secret is supplied, require both and copy them into the runtime env.
+          if [ -n "${INNGEST_EVENT_KEY}" ] || [ -n "${INNGEST_SIGNING_KEY}" ]; then
+            if [ -z "${INNGEST_EVENT_KEY}" ] || [ -z "${INNGEST_SIGNING_KEY}" ]; then
+              echo "ERROR: configure both MERGEECHO_INNGEST_EVENT_KEY and MERGEECHO_INNGEST_SIGNING_KEY"
+              exit 1
+            fi
+            set_env_value INNGEST_EVENT_KEY "${INNGEST_EVENT_KEY}" "${ENV_FILE}"
+            set_env_value INNGEST_SIGNING_KEY "${INNGEST_SIGNING_KEY}" "${ENV_FILE}"
+            echo "==> Inngest production keys configured"
+          else
+            echo "==> Inngest keys not supplied by GitHub Secrets; keeping ${ENV_FILE} values"
+          fi
 
           echo "==> Building and starting stack"
           docker compose -f "${COMPOSE_FILE}" --env-file "${ENV_FILE}" up --build -d --remove-orphans

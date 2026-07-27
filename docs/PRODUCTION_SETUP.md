@@ -202,10 +202,19 @@ See `docs/SOCIAL_POSTS.md`
    ```
 6. Check `docker compose -f docker-compose.prod.yml ps -a`; the migration service must show exit code 0 and the app must be running.
 7. Install cloudflared and run tunnel for public access.
-8. Update GitHub App, Stripe, Inngest dashboard with the public tunnel URL.
-9. Test: Trigger a test PR merge and confirm its candidate appears. The Inngest endpoint also runs a daily compensation scan at 02:15 UTC.
-10. Confirm Neon backups in the console; optionally schedule `scripts/backup-db.sh`. `npm run scan:compensation` remains available for on-demand reconciliation.
-11. **Optional — auto deploy on push to `main`:** install a GitHub Actions self-hosted runner on this same VPS and use `.github/workflows/deploy.yml`. Full steps: [`docs/SELF_HOSTED_DEPLOY.md`](./SELF_HOSTED_DEPLOY.md).
+8. Update GitHub App, Stripe, and Inngest with the public tunnel URL.
+9. Configure Inngest before syncing the URL:
+   - In [Inngest Cloud](https://app.inngest.com), switch to the **Production** environment.
+   - Open **Manage/Keys** (or the app's **Keys** page) and copy both the **Event Key** and **Signing Key**.
+   - Put them in `.env.production` as `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`, then recreate the app container:
+     ```bash
+     docker compose -f docker-compose.prod.yml --env-file .env.production up -d --force-recreate app
+     ```
+   - In **Apps**, choose **Sync App** and use `https://your-domain.com/api/inngest`.
+   - A plain unauthenticated `curl` to this URL returning `401 Unauthorized` is expected; Inngest's signed sync request should succeed after the keys are configured.
+10. Test: Trigger a test PR merge and confirm its candidate appears. The Inngest endpoint also runs a daily compensation scan at 02:15 UTC.
+11. Confirm Neon backups in the console; optionally schedule `scripts/backup-db.sh`. `npm run scan:compensation` remains available for on-demand reconciliation.
+12. **Optional — auto deploy on push to `main`:** install a GitHub Actions self-hosted runner on this same VPS and use `.github/workflows/deploy.yml`. Full steps: [`docs/SELF_HOSTED_DEPLOY.md`](./SELF_HOSTED_DEPLOY.md).
 
 ### Environment
 - Use `.env.production` (never commit).
