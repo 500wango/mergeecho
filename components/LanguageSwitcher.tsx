@@ -3,11 +3,11 @@
 import { useRouter } from "next/navigation"
 import { useTransition } from "react"
 import {
-  localeCookieName,
   localeNames,
   locales,
   type Locale,
 } from "@/lib/i18n/config"
+import { setLocaleCookie } from "@/app/actions/locale"
 
 type LanguageSwitcherProps = {
   locale: Locale
@@ -26,8 +26,8 @@ export default function LanguageSwitcher({
 
   const setLocale = (next: Locale) => {
     if (next === locale) return
-    document.cookie = `${localeCookieName}=${next};path=/;max-age=31536000;samesite=lax`
-    startTransition(() => {
+    startTransition(async () => {
+      await setLocaleCookie(next)
       router.refresh()
     })
   }

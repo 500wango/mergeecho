@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
 import {
   defaultLocale,
@@ -45,12 +45,15 @@ function readLocaleFromCookie(): Locale {
 }
 
 export default function Error({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
-  const [locale, setLocale] = useState<Locale>(defaultLocale);
+  const locale = useSyncExternalStore(
+    () => () => {},
+    readLocaleFromCookie,
+    () => defaultLocale,
+  );
 
   useEffect(() => {
     // Keep diagnostic details in browser/server logs without exposing an error message to visitors.
     console.error(error);
-    setLocale(readLocaleFromCookie());
   }, [error]);
 
   const t = messages[locale];
