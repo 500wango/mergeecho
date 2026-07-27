@@ -33,6 +33,10 @@ services:
       - ${PRODUCTION_ENV_FILE:-.env.production}
     environment:
       NODE_ENV: production
+      # OAuth credentials are injected by the deploy job from repository
+      # secrets and override any template values in .env.production.
+      AUTH_GITHUB_ID: ${AUTH_GITHUB_ID}
+      AUTH_GITHUB_SECRET: ${AUTH_GITHUB_SECRET}
     depends_on:
       migrate:
         condition: service_completed_successfully

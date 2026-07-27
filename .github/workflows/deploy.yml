@@ -45,6 +45,8 @@ jobs:
       MERGECHO_APP_DIR: ${{ vars.MERGECHO_APP_DIR || '/opt/mergeecho' }}
       COMPOSE_FILE: docker-compose.prod.yml
       ENV_FILE: .env.production
+      AUTH_GITHUB_ID: ${{ secrets.AUTH_GITHUB_ID }}
+      AUTH_GITHUB_SECRET: ${{ secrets.AUTH_GITHUB_SECRET }}
 
     steps:
       - name: Resolve deploy SHA
@@ -82,6 +84,10 @@ jobs:
           fi
           if [ -z "${GH_TOKEN}" ]; then
             echo "ERROR: GITHUB_TOKEN is empty"
+            exit 1
+          fi
+          if [ -z "${AUTH_GITHUB_ID}" ] || [ -z "${AUTH_GITHUB_SECRET}" ]; then
+            echo "ERROR: AUTH_GITHUB_ID and AUTH_GITHUB_SECRET must be configured as repository secrets"
             exit 1
           fi
 
