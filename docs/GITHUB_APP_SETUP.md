@@ -12,6 +12,10 @@ This document explains how to create and configure the GitHub App required for M
    - **Homepage URL**: `https://mergeecho.com` (or your local `http://localhost:3000` during development)
    - **Description**: AI-powered release notes from merged PRs
 
+   - **Setup URL**: `https://your-domain.com/api/github/callback`
+     - GitHub uses this URL to return to MergeEcho after an installation or repository selection.
+     - For a local tunnel, replace `your-domain.com` with the current tunnel host.
+
 4. **Webhook**:
    - **Active**: checked
    - **Webhook URL**: 

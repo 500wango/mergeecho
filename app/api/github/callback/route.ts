@@ -16,7 +16,12 @@ export async function GET(req: NextRequest) {
   if (!session?.user?.id) {
     const base = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
     const loginUrl = new URL("/login", base);
-    loginUrl.searchParams.set("callbackUrl", req.url);
+    // Next.js may expose the container address (for example 0.0.0.0:3000)
+    // in req.url behind a tunnel. Keep the GitHub installation query intact,
+    // but use the canonical public origin for the post-login callback.
+    const callbackUrl = new URL("/api/github/callback", base);
+    callbackUrl.search = new URL(req.url).search;
+    loginUrl.searchParams.set("callbackUrl", callbackUrl.toString());
     return NextResponse.redirect(loginUrl);
   }
 
